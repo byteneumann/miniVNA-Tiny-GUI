@@ -74,7 +74,6 @@ import com.minivna.tiny.ui.components.StorageLocationDialog
 import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.screens.CableScreen
 import com.minivna.tiny.ui.screens.CalibrationScreen
-import com.minivna.tiny.ui.screens.ConsoleScreen
 import com.minivna.tiny.ui.screens.DeviceScreen
 import com.minivna.tiny.ui.screens.GeneratorScreen
 import com.minivna.tiny.ui.screens.RlcZizlScreen
@@ -99,7 +98,6 @@ private val SECONDARY_TABS = listOf(
     VnaTab.CABLE,
     VnaTab.RLC_ZIZL,
     VnaTab.GENERATOR,
-    VnaTab.CONSOLE,
 )
 
 @Composable
@@ -413,16 +411,6 @@ private fun ActiveTabContent(
             onSelectPreset = viewModel::selectGeneratorPreset,
             onAddPreset = viewModel::addCurrentGeneratorPreset,
             onRemovePreset = viewModel::removeGeneratorPreset,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        VnaTab.CONSOLE -> ConsoleScreen(
-            state = state,
-            onQuickPreset = viewModel::applyQuickRawPreset,
-            onUpdateCmd = viewModel::updateRawCmd,
-            onSendRaw = viewModel::sendRawCommand,
-            onTogglePauseLog = viewModel::toggleWireLogPaused,
-            onClearLog = viewModel::clearWireLog,
             modifier = Modifier.fillMaxSize(),
         )
     }

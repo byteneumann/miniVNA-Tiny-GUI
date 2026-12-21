@@ -11,8 +11,6 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minivna.tiny.client.MiniVnaTinyClient
-import com.minivna.tiny.client.RawCommandResult
-import com.minivna.tiny.client.RawRxMode
 import com.minivna.tiny.dsp.CableAnalysisResult
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.ComponentResonanceAnalysis
@@ -77,7 +75,6 @@ enum class VnaTab(val shortTitle: String, val title: String) {
     CABLE("Cable", "Cable Length"),
     RLC_ZIZL("RLC", "RLC Analysis"),
     GENERATOR("Gen", "CW Generator"),
-    CONSOLE("Log", "Console"),
 }
 
 enum class ConnectionKind {
@@ -235,14 +232,6 @@ data class VnaUiState(
     val genActive: Boolean = false,
     val genActiveFreqHz: Long? = null,
     val genPresetsMhz: List<Double> = DEFAULT_GEN_PRESETS,
-
-    // Console
-    val rawCmdLines: String = "9",
-    val rawRxMode: RawRxMode = RawRxMode.LINE,
-    val rawRxBytes: String = "12",
-    val rawCmdOutput: String = "Ready.",
-    val wireLogPaused: Boolean = false,
-    val wireLog: List<WireLogEntry> = emptyList(),
 
     val statusMessage: String? = null,
 ) {
@@ -600,12 +589,12 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun appendWireLogEntry(entry: WireLogEntry) {
-        if (_uiState.value.wireLogPaused) return
-        _uiState.update { state ->
-            val next = (state.wireLog + entry).let { list ->
-                if (list.size > 250) list.takeLast(250) else list
-            }
-            state.copy(wireLog = next)
+        val hexPart = if (entry.hex.isNotEmpty()) " [${entry.hex}]" else ""
+        val msg = "${entry.dir.name} (${entry.bytes}B): ${entry.text}$hexPart"
+        when (entry.dir) {
+            WireLogDir.ERR -> Log.e("MiniVnaTiny", msg)
+            WireLogDir.SYS -> Log.i("MiniVnaTiny", msg)
+            WireLogDir.TX, WireLogDir.RX -> Log.d("MiniVnaTiny", msg)
         }
     }
 
@@ -789,7 +778,6 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         val elapsedSec = ((nowMs - (thermalSessionStartMs ?: nowMs)).coerceAtLeast(0L)) / 1000.0
         val logLine = ThermalStability.formatConsoleLogLine(elapsedSec, status)
         Log.i("MiniVnaThermal", logLine)
-        appendWireLog(WireLogDir.SYS, 0, logLine)
         _uiState.update {
             it.copy(
                 tempC = tempC,
@@ -2047,89 +2035,6 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             st.copy(genPresetsMhz = st.genPresetsMhz.filterNot { it == freqMhz })
         }
         saveProfileAsync()
-    }
-
-    // --- Protocol Console ---
-
-    fun updateRawCmd(lines: String? = null, rxMode: RawRxMode? = null, rxBytes: String? = null) {
-        _uiState.update {
-            it.copy(
-                rawCmdLines = lines ?: it.rawCmdLines,
-                rawRxMode = rxMode ?: it.rawRxMode,
-                rawRxBytes = rxBytes ?: it.rawRxBytes,
-            )
-        }
-    }
-
-    fun applyQuickRawPreset(preset: String) {
-        when (preset) {
-            "fw" -> updateRawCmd(lines = "9", rxMode = RawRxMode.LINE)
-            "supply" -> updateRawCmd(lines = "8", rxMode = RawRxMode.BINARY, rxBytes = "2")
-            "temp" -> updateRawCmd(lines = "10", rxMode = RawRxMode.BINARY, rxBytes = "2")
-            "s11_1" -> updateRawCmd(lines = "7\n10000000\n10000000\n1\n0", rxMode = RawRxMode.BINARY, rxBytes = "12")
-            "s21_1" -> updateRawCmd(lines = "6\n10000000\n10000000\n1\n0", rxMode = RawRxMode.BINARY, rxBytes = "12")
-            "gen_stop" -> updateRawCmd(lines = "7\n0\n0\n1\n0", rxMode = RawRxMode.BINARY, rxBytes = "12")
-        }
-    }
-
-    fun sendRawCommand() {
-        val c = requireConnectedClient() ?: return
-        val split = _uiState.value.rawCmdLines
-            .split(Regex("\\r?\\n"))
-            .map { it.trim() }
-        val lines = if (split.isNotEmpty() && split.last().isEmpty() && split.size > 1) {
-            split.dropLast(1)
-        } else {
-            split
-        }
-        val rxMode = _uiState.value.rawRxMode
-        val expectedBytes = _uiState.value.rawRxBytes.toIntOrNull() ?: 0
-
-        viewModelScope.launch {
-            try {
-                when (val res = c.sendRawCommand(lines, rxMode, expectedBytes)) {
-                    is RawCommandResult.Line -> {
-                        _uiState.update { it.copy(rawCmdOutput = "ASCII Line:\n\"${res.text}\"") }
-                    }
-
-                    is RawCommandResult.Binary -> {
-                        val hex = res.bytes.joinToString(" ") { b ->
-                            (b.toInt() and 0xFF).toString(16).padStart(2, '0')
-                        }
-                        val extra = when {
-                            lines.firstOrNull() == "8" && res.bytes.size >= 2 -> {
-                                val s = TinyProtocol.decodeSupplyVoltage(res.bytes)
-                                String.format(Locale.US, "\nSupply = %.3f V (raw=%d)", s.voltageV, s.raw)
-                            }
-
-                            lines.firstOrNull() == "10" && res.bytes.size >= 2 -> {
-                                val t = TinyProtocol.decodeTemperature(res.bytes)
-                                String.format(Locale.US, "\nTemp = %.1f °C (raw=%d)", t.tempC, t.raw)
-                            }
-
-                            else -> ""
-                        }
-                        _uiState.update {
-                            it.copy(rawCmdOutput = "Binary (${res.bytes.size} bytes):\n$hex$extra")
-                        }
-                    }
-
-                    RawCommandResult.None -> {
-                        _uiState.update { it.copy(rawCmdOutput = "Command sent (0 bytes expected).") }
-                    }
-                }
-            } catch (t: Throwable) {
-                _uiState.update { it.copy(rawCmdOutput = "Error: ${t.message}") }
-            }
-        }
-    }
-
-    fun toggleWireLogPaused() {
-        _uiState.update { it.copy(wireLogPaused = !it.wireLogPaused) }
-    }
-
-    fun clearWireLog() {
-        _uiState.update { it.copy(wireLog = emptyList()) }
     }
 
     fun exportS11CsvOrNull(): String? = _uiState.value.s11Sweep?.let { TinyDsp.exportS11Csv(it) }
