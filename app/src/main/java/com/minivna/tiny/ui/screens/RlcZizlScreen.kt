@@ -153,6 +153,15 @@ fun RlcZizlScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            CompactIconActionButton(
+                icon = Icons.Rounded.PlayArrow,
+                contentDescription = "Measure RLC",
+                enabled = !state.isScanning && state.continuousMode == null,
+                containerColor = colors.primaryAccent,
+                contentColor = colors.onPrimaryAccent,
+                onClick = onMeasureRlc,
+            )
+
             PresetDropdownButton(
                 label = "Preset",
                 options = RLC_PRESETS,
@@ -190,15 +199,6 @@ fun RlcZizlScreen(
                     )
                 }
             }
-
-            CompactIconActionButton(
-                icon = Icons.Rounded.PlayArrow,
-                contentDescription = "Measure RLC",
-                enabled = !state.isScanning && state.continuousMode == null,
-                containerColor = colors.primaryAccent,
-                contentColor = colors.onPrimaryAccent,
-                onClick = onMeasureRlc,
-            )
 
             Surface(
                 color = colors.surfaceVariant,

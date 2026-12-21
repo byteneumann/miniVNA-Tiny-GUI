@@ -125,6 +125,15 @@ fun CableScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                CompactIconActionButton(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = "Measure Cable",
+                    enabled = !state.isScanning && state.continuousMode == null,
+                    containerColor = colors.primaryAccent,
+                    contentColor = colors.onPrimaryAccent,
+                    onClick = onMeasureCable,
+                )
+
                 // Mode switch (Len vs VF)
                 Surface(
                     color = colors.surfaceVariant,
@@ -198,15 +207,6 @@ fun CableScreen(
                         )
                     }
                 }
-
-                CompactIconActionButton(
-                    icon = Icons.Rounded.PlayArrow,
-                    contentDescription = "Measure Cable",
-                    enabled = !state.isScanning && state.continuousMode == null,
-                    containerColor = colors.primaryAccent,
-                    contentColor = colors.onPrimaryAccent,
-                    onClick = onMeasureCable,
-                )
 
                 // View tabs
                 Surface(

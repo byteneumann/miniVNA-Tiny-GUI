@@ -204,6 +204,35 @@ fun S21Screen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val canStart = !state.isScanning && state.continuousMode == null
+                val canStop = state.continuousMode == ScanMode.S21 || state.isScanning
+                CompactIconActionButton(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = "Single Sweep",
+                    enabled = canStart,
+                    containerColor = colors.primaryAccent,
+                    contentColor = colors.onPrimaryAccent,
+                    onClick = onSingleSweep,
+                )
+                CompactIconActionButton(
+                    icon = Icons.Rounded.Repeat,
+                    contentDescription = "Continuous Sweep",
+                    enabled = canStart,
+                    containerColor = colors.surfaceVariant,
+                    contentColor = colors.secondaryAccent,
+                    onClick = onStartContinuous,
+                )
+                if (canStop) {
+                    CompactIconActionButton(
+                        icon = Icons.Rounded.Stop,
+                        contentDescription = "Stop Sweep",
+                        enabled = true,
+                        containerColor = colors.errorRed,
+                        contentColor = colors.onErrorRed,
+                        onClick = onStopSweep,
+                    )
+                }
+
                 Surface(
                     color = colors.surfaceVariant,
                     shape = RoundedCornerShape(7.dp),
@@ -234,35 +263,6 @@ fun S21Screen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                }
-
-                val canStart = !state.isScanning && state.continuousMode == null
-                val canStop = state.continuousMode == ScanMode.S21 || state.isScanning
-                CompactIconActionButton(
-                    icon = Icons.Rounded.PlayArrow,
-                    contentDescription = "Single Sweep",
-                    enabled = canStart,
-                    containerColor = colors.primaryAccent,
-                    contentColor = colors.onPrimaryAccent,
-                    onClick = onSingleSweep,
-                )
-                CompactIconActionButton(
-                    icon = Icons.Rounded.Repeat,
-                    contentDescription = "Continuous Sweep",
-                    enabled = canStart,
-                    containerColor = colors.surfaceVariant,
-                    contentColor = colors.secondaryAccent,
-                    onClick = onStartContinuous,
-                )
-                if (canStop) {
-                    CompactIconActionButton(
-                        icon = Icons.Rounded.Stop,
-                        contentDescription = "Stop Sweep",
-                        enabled = true,
-                        containerColor = colors.errorRed,
-                        contentColor = colors.onErrorRed,
-                        onClick = onStopSweep,
-                    )
                 }
             }
 
