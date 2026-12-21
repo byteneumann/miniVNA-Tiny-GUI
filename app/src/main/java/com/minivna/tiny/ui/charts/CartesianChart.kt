@@ -46,12 +46,22 @@ data class ChartSeries(
     val fixedMax: Double? = null,
     val softMax: Double? = null,
     val includeZero: Boolean = false,
+    val isReference: Boolean = false,
+    val frequenciesHz: List<Long>? = null,
+)
+
+data class HorizontalRefLine(
+    val value: Double,
+    val axis: AxisSide,
+    val color: Color,
+    val label: String? = null,
 )
 
 data class CartesianChartData(
     val frequenciesHz: List<Long>,
     val series: List<ChartSeries>,
     val highlightsHz: List<Double> = emptyList(),
+    val horizontalRefLines: List<HorizontalRefLine> = emptyList(),
     val emptyMessage: String = "No sweep data — connect device or simulator and run a sweep",
 )
 
@@ -85,7 +95,13 @@ fun CartesianChart(
     val textMeasurer = rememberTextMeasurer()
 
     val axisInputs = remember(data) {
-        data?.series?.map {
+        val all = data?.series.orEmpty()
+        val hasLiveLeft = all.any { it.axis == AxisSide.LEFT && !it.isReference }
+        val hasLiveRight = all.any { it.axis == AxisSide.RIGHT && !it.isReference }
+        all.filter {
+            if (it.axis == AxisSide.LEFT) !hasLiveLeft || !it.isReference
+            else !hasLiveRight || !it.isReference
+        }.map {
             AxisSeriesInput(
                 axis = it.axis,
                 values = it.values,
@@ -94,7 +110,7 @@ fun CartesianChart(
                 softMax = it.softMax,
                 includeZero = it.includeZero,
             )
-        } ?: emptyList()
+        }
     }
     val leftRange = remember(axisInputs) { ChartMath.computeAxisRange(axisInputs, AxisSide.LEFT) }
     val rightRange = remember(axisInputs) { ChartMath.computeAxisRange(axisInputs, AxisSide.RIGHT) }
@@ -459,20 +475,46 @@ fun CartesianChart(
             right = leftPad + plotW,
             bottom = topPad + plotH,
         ) {
-            for (trace in data.series) {
+            for (refLine in data.horizontalRefLines) {
+                val range = if (refLine.axis == AxisSide.RIGHT) rightRange else leftRange
+                if (range == null || !refLine.value.isFinite()) continue
+                val span = (range.max - range.min).coerceAtLeast(1e-12)
+                val ry = (topPad + plotH - ((refLine.value - range.min) / span) * plotH).toFloat()
+                if (ry in (topPad - 1f)..(topPad + plotH + 1f)) {
+                    drawLine(
+                        color = refLine.color,
+                        start = Offset(leftPad, ry),
+                        end = Offset(leftPad + plotW, ry),
+                        strokeWidth = 1.3.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                    )
+                    if (!refLine.label.isNullOrBlank()) {
+                        val refStyle = scaleBadgeStyle.copy(color = refLine.color, fontSize = 9.5.sp)
+                        val m = textMeasurer.measure(refLine.label, refStyle)
+                        val tx = (leftPad + plotW - m.size.width - 4.dp.toPx()).coerceAtLeast(leftPad + 2f)
+                        val ty = (ry - m.size.height - 2.dp.toPx()).coerceAtLeast(topPad + 2f)
+                        drawText(m, topLeft = Offset(tx, ty))
+                    }
+                }
+            }
+
+            val refSeries = data.series.filter { it.isReference }
+            val liveSeries = data.series.filter { !it.isReference }
+            for (trace in refSeries + liveSeries) {
                 val range = if (trace.axis == AxisSide.RIGHT) rightRange else leftRange
                 if (range == null) continue
+                val seriesFreqs = trace.frequenciesHz ?: freqs
                 val span = (range.max - range.min).coerceAtLeast(1e-12)
                 val path = Path()
                 var started = false
-                val count = minOf(freqs.size, trace.values.size)
+                val count = minOf(seriesFreqs.size, trace.values.size)
                 for (i in 0 until count) {
                     val v = trace.values[i]
                     if (!v.isFinite()) {
                         started = false
                         continue
                     }
-                    val x = (leftPad + ((freqs[i].toDouble() - fMin) / fSpan) * plotW).toFloat()
+                    val x = (leftPad + ((seriesFreqs[i].toDouble() - fMin) / fSpan) * plotW).toFloat()
                     val y = (topPad + plotH - ((v - range.min) / span) * plotH).toFloat()
                     if (!started) {
                         path.moveTo(x, y)
@@ -484,7 +526,7 @@ fun CartesianChart(
                 drawPath(
                     path = path,
                     color = trace.color,
-                    style = Stroke(width = 2.0.dp.toPx()),
+                    style = Stroke(width = if (trace.isReference) 1.6.dp.toPx() else 2.0.dp.toPx()),
                 )
             }
         }
@@ -550,7 +592,7 @@ fun CartesianChart(
         // Legend along top
         var lx = max(leftPad + 2.dp.toPx(), leftBadgeRight + 4.dp.toPx())
         val maxLegendX = (rightBadgeLeft - 4.dp.toPx()).coerceAtMost(size.width - 4.dp.toPx())
-        for (t in data.series) {
+        for (t in data.series.filter { !it.isReference }) {
             val sideTag = if (t.axis == AxisSide.RIGHT) "R" else "L"
             val text = "${t.label}($sideTag)"
             val m = textMeasurer.measure(text, legendStyle)
@@ -565,6 +607,20 @@ fun CartesianChart(
                 topLeft = Offset(lx + 10.dp.toPx(), 2.dp.toPx()),
             )
             lx += 10.dp.toPx() + m.size.width + 8.dp.toPx()
+        }
+        if (data.series.any { it.isReference }) {
+            val m = textMeasurer.measure("Prev", legendStyle.copy(color = colors.traceCompare))
+            if (lx + 10.dp.toPx() + m.size.width <= maxLegendX) {
+                drawRect(
+                    color = colors.traceCompare,
+                    topLeft = Offset(lx, 7.dp.toPx()),
+                    size = Size(8.dp.toPx(), 3.dp.toPx()),
+                )
+                drawText(
+                    textLayoutResult = m,
+                    topLeft = Offset(lx + 10.dp.toPx(), 2.dp.toPx()),
+                )
+            }
         }
 
         // Detected resonance points
@@ -687,7 +743,7 @@ fun CartesianChart(
                 pathEffect = dashEffect,
             )
 
-            for (trace in data.series) {
+            for (trace in data.series.filter { !it.isReference }) {
                 val range = if (trace.axis == AxisSide.RIGHT) rightRange else leftRange
                 if (range == null || idx >= trace.values.size) continue
                 val v = trace.values[idx]

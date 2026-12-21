@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.StackedLineChart
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
@@ -124,6 +125,7 @@ fun S11Screen(
     onStartContinuous: () -> Unit,
     onStopSweep: () -> Unit,
     onToggleTrackMinSwr: () -> Unit,
+    onToggleCompare: () -> Unit = {},
     onSelectViewMode: (PlotViewMode) -> Unit,
     onSelectMarker: (Int) -> Unit,
     onMoveMarker: (Int, Int) -> Unit,
@@ -142,6 +144,8 @@ fun S11Screen(
 
     val chartBuild = remember(
         sweep,
+        state.s11PreviousSweep,
+        state.s11ShowCompare,
         state.s11ActiveTraces,
         state.s11SwrScaleMode,
         state.s11DbScaleMode,
@@ -155,6 +159,8 @@ fun S11Screen(
             dbScaleMode = state.s11DbScaleMode,
             ohmScaleMode = state.s11OhmScaleMode,
             colors = colors,
+            previousSweep = state.s11PreviousSweep,
+            showCompare = state.s11ShowCompare,
         )
     }
     val chartData = chartBuild?.data
@@ -282,6 +288,16 @@ fun S11Screen(
                         onClick = onStopSweep,
                     )
                 }
+                val canCompare = state.s11PreviousSweep != null || state.s11Sweep != null
+                CompactIconActionButton(
+                    icon = Icons.Rounded.StackedLineChart,
+                    contentDescription = "Compare Previous Run",
+                    enabled = canCompare,
+                    containerColor = if (state.s11ShowCompare) colors.traceCompare.copy(alpha = 0.28f) else colors.surfaceVariant,
+                    contentColor = if (state.s11ShowCompare) colors.textPrimary else colors.textMuted,
+                    borderColor = if (state.s11ShowCompare) colors.traceCompare else null,
+                    onClick = onToggleCompare,
+                )
 
                 Surface(
                     color = colors.surfaceVariant,
@@ -368,6 +384,7 @@ fun S11Screen(
                                     onMarkerSelect = onSelectMarker,
                                     resonanceIndices = resonanceIndices,
                                     resonances = resonanceAnnotations,
+                                    referenceSamples = if (state.s11ShowCompare) state.s11PreviousSweep?.samples.orEmpty() else emptyList(),
                                     modifier = Modifier
                                         .weight(0.42f)
                                         .fillMaxHeight(),
@@ -399,6 +416,7 @@ fun S11Screen(
                                     onMarkerSelect = onSelectMarker,
                                     resonanceIndices = resonanceIndices,
                                     resonances = resonanceAnnotations,
+                                    referenceSamples = if (state.s11ShowCompare) state.s11PreviousSweep?.samples.orEmpty() else emptyList(),
                                     modifier = Modifier
                                         .weight(0.48f)
                                         .fillMaxWidth(),
@@ -448,6 +466,7 @@ fun S11Screen(
                             onMarkerSelect = onSelectMarker,
                             resonanceIndices = resonanceIndices,
                             resonances = resonanceAnnotations,
+                            referenceSamples = if (state.s11ShowCompare) state.s11PreviousSweep?.samples.orEmpty() else emptyList(),
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -588,6 +607,7 @@ internal fun CompactIconActionButton(
     enabled: Boolean,
     containerColor: Color,
     contentColor: Color,
+    borderColor: Color? = null,
     onClick: () -> Unit,
 ) {
     val bg = if (enabled) containerColor else containerColor.copy(alpha = 0.35f)
@@ -595,6 +615,7 @@ internal fun CompactIconActionButton(
     Surface(
         color = bg,
         shape = RoundedCornerShape(7.dp),
+        border = borderColor?.let { BorderStroke(1.2.dp, if (enabled) it else it.copy(alpha = 0.35f)) },
         modifier = Modifier
             .size(32.dp)
             .clip(RoundedCornerShape(7.dp))
@@ -665,19 +686,21 @@ fun s11TraceColor(key: S11TraceKey, colors: VnaColorPalette): Color = when (key)
     S11TraceKey.RAW_MAG -> colors.traceRaw
 }
 
-private data class S11ChartBuild(
+internal data class S11ChartBuild(
     val data: CartesianChartData,
     val leftKeys: List<S11TraceKey>,
     val rightKeys: List<S11TraceKey>,
 )
 
-private fun buildS11ChartData(
+internal fun buildS11ChartData(
     sweep: S11SweepResult?,
     activeTraces: Set<S11TraceKey>,
     swrScaleMode: SwrScaleMode,
     dbScaleMode: DbScaleMode,
     ohmScaleMode: ImpedanceScaleMode,
     colors: VnaColorPalette,
+    previousSweep: S11SweepResult? = null,
+    showCompare: Boolean = false,
 ): S11ChartBuild? {
     if (sweep == null || sweep.samples.isEmpty() || activeTraces.isEmpty()) return null
     val freqs = sweep.samples.map { it.frequencyHz }
@@ -688,7 +711,7 @@ private fun buildS11ChartData(
     val rightKeys = ordered.filter { axisMap[it] == AxisSide.RIGHT }
     val isRightPureOhm = rightKeys.isNotEmpty() && rightKeys.all { it in S11_IMPEDANCE_TRACES }
 
-    val series = ordered.map { key ->
+    val liveSeries = ordered.map { key ->
         val side = axisMap[key] ?: AxisSide.RIGHT
         val label = when {
             uncal && key == S11TraceKey.RETURN_LOSS -> "|S11|"
@@ -733,8 +756,35 @@ private fun buildS11ChartData(
                 (useOhmScale && ohmScaleMode != ImpedanceScaleMode.AUTO),
         )
     }
+    val refSeries = if (showCompare && previousSweep != null && previousSweep.samples.isNotEmpty()) {
+        val prevFreqs = previousSweep.samples.map { it.frequencyHz }
+        ordered.map { key ->
+            val side = axisMap[key] ?: AxisSide.RIGHT
+            val values = previousSweep.samples.map { s ->
+                when (key) {
+                    S11TraceKey.RETURN_LOSS -> s.returnLossDb
+                    S11TraceKey.SWR -> s.swr
+                    S11TraceKey.PHASE -> s.phaseDeg
+                    S11TraceKey.Z_MAG -> s.zMag
+                    S11TraceKey.R -> s.r
+                    S11TraceKey.X -> s.x
+                    S11TraceKey.RAW_MAG -> s.rawMag
+                }
+            }
+            ChartSeries(
+                label = "Prev ${key.shortLabel}",
+                color = colors.traceCompare.copy(alpha = 0.72f),
+                axis = side,
+                values = values,
+                isReference = true,
+                frequenciesHz = prevFreqs,
+            )
+        }
+    } else {
+        emptyList()
+    }
     return S11ChartBuild(
-        data = CartesianChartData(frequenciesHz = freqs, series = series),
+        data = CartesianChartData(frequenciesHz = freqs, series = liveSeries + refSeries),
         leftKeys = leftKeys,
         rightKeys = rightKeys,
     )

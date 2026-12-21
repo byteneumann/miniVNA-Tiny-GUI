@@ -172,6 +172,8 @@ data class VnaUiState(
     val s11Overscans: String = "1",
     val s11ActiveTraces: Set<S11TraceKey> = setOf(S11TraceKey.RETURN_LOSS, S11TraceKey.SWR),
     val s11Sweep: S11SweepResult? = null,
+    val s11PreviousSweep: S11SweepResult? = null,
+    val s11ShowCompare: Boolean = false,
     val s11Resonances: List<ResonancePoint> = emptyList(),
     val showResonanceMarkers: Boolean = true,
     val s11SwrScaleMode: SwrScaleMode = SwrScaleMode.AUTO,
@@ -188,6 +190,8 @@ data class VnaUiState(
     val s21Overscans: String = "1",
     val s21ActiveTraces: Set<S21TraceKey> = setOf(S21TraceKey.TRANSMISSION_LOSS, S21TraceKey.PHASE),
     val s21Sweep: S21SweepResult? = null,
+    val s21PreviousSweep: S21SweepResult? = null,
+    val s21ShowCompare: Boolean = false,
     val s21FilterAnalysis: S21FilterAnalysis? = null,
     val s21DbScaleMode: DbScaleMode = DbScaleMode.AUTO,
     val s21OhmScaleMode: ImpedanceScaleMode = ImpedanceScaleMode.AUTO,
@@ -1260,6 +1264,18 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleS11Compare() {
+        _uiState.update { st ->
+            if (st.s11ShowCompare) {
+                st.copy(s11ShowCompare = false)
+            } else {
+                val prev = st.s11PreviousSweep ?: st.s11Sweep
+                if (prev != null) st.copy(s11PreviousSweep = prev, s11ShowCompare = true)
+                else st
+            }
+        }
+    }
+
     fun runS11Sweep() {
         val c = requireConnectedClient() ?: return
         activeSweepJob?.cancel()
@@ -1283,6 +1299,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 val activeIdx = (markers[cur.s11ActiveMarkerId] ?: markers.values.firstOrNull())
                     ?.takeIf { it in sweep.samples.indices }
                 cur.copy(
+                    s11PreviousSweep = cur.s11Sweep ?: cur.s11PreviousSweep,
                     s11Sweep = sweep,
                     s11Resonances = resonances,
                     s11Markers = markers,
@@ -1297,7 +1314,12 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         val c = requireConnectedClient() ?: return
         if (_uiState.value.continuousMode != null) return
         activeSweepJob?.cancel()
-        _uiState.update { it.copy(continuousMode = ScanMode.S11) }
+        _uiState.update { cur ->
+            cur.copy(
+                continuousMode = ScanMode.S11,
+                s11PreviousSweep = cur.s11Sweep ?: cur.s11PreviousSweep,
+            )
+        }
         activeSweepJob = viewModelScope.launch {
             try {
                 while (isActive && _uiState.value.continuousMode == ScanMode.S11 && transport?.isConnected == true) {
@@ -1320,6 +1342,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                         val activeIdx = (markers[cur.s11ActiveMarkerId] ?: markers.values.firstOrNull())
                             ?.takeIf { it in sweep.samples.indices }
                         cur.copy(
+                            s11PreviousSweep = cur.s11PreviousSweep ?: cur.s11Sweep,
                             s11Sweep = sweep,
                             s11Resonances = resonances,
                             s11Markers = markers,
@@ -1427,6 +1450,18 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleS21Compare() {
+        _uiState.update { st ->
+            if (st.s21ShowCompare) {
+                st.copy(s21ShowCompare = false)
+            } else {
+                val prev = st.s21PreviousSweep ?: st.s21Sweep
+                if (prev != null) st.copy(s21PreviousSweep = prev, s21ShowCompare = true)
+                else st
+            }
+        }
+    }
+
     fun runS21Sweep() {
         val c = requireConnectedClient() ?: return
         activeSweepJob?.cancel()
@@ -1445,6 +1480,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             val flt = TinyDsp.analyzeS21Filter(sweep.samples)
             _uiState.update { cur ->
                 cur.copy(
+                    s21PreviousSweep = cur.s21Sweep ?: cur.s21PreviousSweep,
                     s21Sweep = sweep,
                     s21FilterAnalysis = flt,
                     s21Markers = clampMarkers(cur.s21Markers, sweep.samples.size),
@@ -1457,7 +1493,12 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         val c = requireConnectedClient() ?: return
         if (_uiState.value.continuousMode != null) return
         activeSweepJob?.cancel()
-        _uiState.update { it.copy(continuousMode = ScanMode.S21) }
+        _uiState.update { cur ->
+            cur.copy(
+                continuousMode = ScanMode.S21,
+                s21PreviousSweep = cur.s21Sweep ?: cur.s21PreviousSweep,
+            )
+        }
         activeSweepJob = viewModelScope.launch {
             try {
                 while (isActive && _uiState.value.continuousMode == ScanMode.S21 && transport?.isConnected == true) {
@@ -1475,6 +1516,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                     val flt = TinyDsp.analyzeS21Filter(sweep.samples)
                     _uiState.update { cur ->
                         cur.copy(
+                            s21PreviousSweep = cur.s21PreviousSweep ?: cur.s21Sweep,
                             s21Sweep = sweep,
                             s21FilterAnalysis = flt,
                             s21Markers = clampMarkers(cur.s21Markers, sweep.samples.size),
@@ -2095,6 +2137,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                             cur.copy(
                                 activeTab = VnaTab.S11,
+                                s11PreviousSweep = cur.s11Sweep ?: cur.s11PreviousSweep,
                                 s11Sweep = sweep,
                                 s11Resonances = resonances,
                                 s11StartMhz = formatSweepMhzParam(sweep.startHz),
@@ -2117,6 +2160,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update {
                             it.copy(
                                 activeTab = VnaTab.S21,
+                                s21PreviousSweep = it.s21Sweep ?: it.s21PreviousSweep,
                                 s21Sweep = sweep,
                                 s21FilterAnalysis = flt,
                                 s21StartMhz = formatSweepMhzParam(sweep.startHz),

@@ -44,6 +44,7 @@ fun SmithChart(
     modifier: Modifier = Modifier,
     resonanceIndices: List<Int> = emptyList(),
     resonances: List<ResonanceAnnotation> = emptyList(),
+    referenceSamples: List<S11Point> = emptyList(),
 ) {
     val colors = VnaTheme.colors
     val textMeasurer = rememberTextMeasurer()
@@ -234,6 +235,27 @@ fun SmithChart(
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f),
                 ),
             )
+
+            // Optional previous-run comparison trajectory (behind live trace)
+            if (referenceSamples.isNotEmpty()) {
+                val refPath = Path()
+                var started = false
+                for (s in referenceSamples) {
+                    if (!s.u.isFinite() || !s.v.isFinite()) continue
+                    val pt = toPx(s.u, s.v)
+                    if (!started) {
+                        refPath.moveTo(pt.x, pt.y)
+                        started = true
+                    } else {
+                        refPath.lineTo(pt.x, pt.y)
+                    }
+                }
+                drawPath(
+                    path = refPath,
+                    color = colors.traceCompare.copy(alpha = 0.68f),
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+            }
 
             // Impedance trajectory
             if (samples.isNotEmpty()) {

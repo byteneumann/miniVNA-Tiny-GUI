@@ -42,6 +42,7 @@ import com.minivna.tiny.ui.screens.GEN_PLUS_STEPS
 import com.minivna.tiny.ui.screens.assignS11Axes
 import com.minivna.tiny.ui.screens.assignS21Axes
 import com.minivna.tiny.ui.screens.buildRlcResonanceAnnotations
+import com.minivna.tiny.ui.screens.buildS11ChartData
 import com.minivna.tiny.ui.screens.computeZizlApplyState
 import com.minivna.tiny.ui.screens.findMatchingCoaxVfPreset
 import com.minivna.tiny.ui.screens.formatCalStatusBadge
@@ -49,12 +50,14 @@ import com.minivna.tiny.ui.screens.formatS11SelectedSegments
 import com.minivna.tiny.ui.screens.formatS11SelectedValues
 import com.minivna.tiny.ui.theme.DarkVnaPalette
 import com.minivna.tiny.ui.theme.LightVnaPalette
+import com.minivna.tiny.viewmodel.DbScaleMode
 import com.minivna.tiny.viewmodel.ImpedanceScaleMode
 import com.minivna.tiny.viewmodel.LandscapeSide
 import com.minivna.tiny.viewmodel.OrientationRestoreTracker
 import com.minivna.tiny.viewmodel.RlcDisplayMode
 import com.minivna.tiny.viewmodel.S11TraceKey
 import com.minivna.tiny.viewmodel.S21TraceKey
+import com.minivna.tiny.viewmodel.SwrScaleMode
 import com.minivna.tiny.viewmodel.TempSample
 import com.minivna.tiny.viewmodel.ThermalStability
 import com.minivna.tiny.viewmodel.ThermalState
@@ -1222,6 +1225,63 @@ class SweepFileParserAndUiLogicTest {
 
         // Empty sample list resets to safe default
         assertEquals(mapOf(1 to 0), applyMinSwrTracking(mapOf(1 to 5), 1, emptyList(), true))
+    }
+
+    @Test
+    fun `compare overlay appends gray reference series with independent frequencies`() {
+        val current = S11SweepResult(
+            calibrated = true,
+            tempC = 40.0,
+            supplyV = 5.0,
+            startHz = 14_000_000L,
+            stopHz = 14_350_000L,
+            samples = listOf(
+                makeS11Point(14_000_000L, 0.3, 0.0),
+                makeS11Point(14_350_000L, 0.1, 0.0),
+            ),
+        )
+        val previous = S11SweepResult(
+            calibrated = true,
+            tempC = 39.5,
+            supplyV = 5.0,
+            startHz = 13_900_000L,
+            stopHz = 14_500_000L,
+            samples = listOf(
+                makeS11Point(13_900_000L, 0.4, 0.0),
+                makeS11Point(14_200_000L, 0.2, 0.0),
+                makeS11Point(14_500_000L, 0.5, 0.0),
+            ),
+        )
+        val traces = setOf(S11TraceKey.RETURN_LOSS, S11TraceKey.SWR)
+
+        val offBuild = buildS11ChartData(
+            sweep = current,
+            activeTraces = traces,
+            swrScaleMode = SwrScaleMode.AUTO,
+            dbScaleMode = DbScaleMode.AUTO,
+            ohmScaleMode = ImpedanceScaleMode.AUTO,
+            colors = DarkVnaPalette,
+            previousSweep = previous,
+            showCompare = false,
+        )!!
+        assertEquals(2, offBuild.data.series.size)
+        assertTrue(offBuild.data.series.none { it.isReference })
+
+        val onBuild = buildS11ChartData(
+            sweep = current,
+            activeTraces = traces,
+            swrScaleMode = SwrScaleMode.AUTO,
+            dbScaleMode = DbScaleMode.AUTO,
+            ohmScaleMode = ImpedanceScaleMode.AUTO,
+            colors = DarkVnaPalette,
+            previousSweep = previous,
+            showCompare = true,
+        )!!
+        assertEquals(4, onBuild.data.series.size)
+        val refs = onBuild.data.series.filter { it.isReference }
+        assertEquals(2, refs.size)
+        assertTrue(refs.all { it.frequenciesHz == listOf(13_900_000L, 14_200_000L, 14_500_000L) })
+        assertTrue(refs.all { it.color == DarkVnaPalette.traceCompare.copy(alpha = 0.72f) })
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {

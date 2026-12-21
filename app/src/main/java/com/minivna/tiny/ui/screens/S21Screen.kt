@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.StackedLineChart
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
@@ -103,6 +104,7 @@ fun S21Screen(
     onSingleSweep: () -> Unit,
     onStartContinuous: () -> Unit,
     onStopSweep: () -> Unit,
+    onToggleCompare: () -> Unit = {},
     onSelectMarker: (Int) -> Unit,
     onMoveMarker: (Int, Int) -> Unit,
     onAddMarker: () -> Unit,
@@ -117,6 +119,8 @@ fun S21Screen(
 
     val chartBuild = remember(
         sweep,
+        state.s21PreviousSweep,
+        state.s21ShowCompare,
         state.s21ActiveTraces,
         state.s21DbScaleMode,
         state.s21OhmScaleMode,
@@ -128,6 +132,8 @@ fun S21Screen(
             dbScaleMode = state.s21DbScaleMode,
             ohmScaleMode = state.s21OhmScaleMode,
             colors = colors,
+            previousSweep = state.s21PreviousSweep,
+            showCompare = state.s21ShowCompare,
         )
     }
     val chartData = chartBuild?.data
@@ -232,6 +238,16 @@ fun S21Screen(
                         onClick = onStopSweep,
                     )
                 }
+                val canCompare = state.s21PreviousSweep != null || state.s21Sweep != null
+                CompactIconActionButton(
+                    icon = Icons.Rounded.StackedLineChart,
+                    contentDescription = "Compare Previous Run",
+                    enabled = canCompare,
+                    containerColor = if (state.s21ShowCompare) colors.traceCompare.copy(alpha = 0.28f) else colors.surfaceVariant,
+                    contentColor = if (state.s21ShowCompare) colors.textPrimary else colors.textMuted,
+                    borderColor = if (state.s21ShowCompare) colors.traceCompare else null,
+                    onClick = onToggleCompare,
+                )
 
                 Surface(
                     color = colors.surfaceVariant,
@@ -449,6 +465,8 @@ private fun buildS21ChartData(
     dbScaleMode: DbScaleMode,
     ohmScaleMode: ImpedanceScaleMode,
     colors: VnaColorPalette,
+    previousSweep: S21SweepResult? = null,
+    showCompare: Boolean = false,
 ): S21ChartBuild? {
     if (sweep == null || sweep.samples.isEmpty() || activeTraces.isEmpty()) return null
     val freqs = sweep.samples.map { it.frequencyHz }
@@ -459,7 +477,7 @@ private fun buildS21ChartData(
     val rightKeys = ordered.filter { axisMap[it] == AxisSide.RIGHT }
     val isRightPureOhm = rightKeys.isNotEmpty() && rightKeys.all { it in S21_IMPEDANCE_TRACES }
 
-    val series = ordered.map { key ->
+    val liveSeries = ordered.map { key ->
         val side = axisMap[key] ?: AxisSide.RIGHT
         val label = if (uncal && key == S21TraceKey.TRANSMISSION_LOSS) "|S21|" else key.shortLabel
         val values = sweep.samples.map { s ->
@@ -496,8 +514,34 @@ private fun buildS21ChartData(
                 (useOhmScale && ohmScaleMode != ImpedanceScaleMode.AUTO),
         )
     }
+    val refSeries = if (showCompare && previousSweep != null && previousSweep.samples.isNotEmpty()) {
+        val prevFreqs = previousSweep.samples.map { it.frequencyHz }
+        ordered.map { key ->
+            val side = axisMap[key] ?: AxisSide.RIGHT
+            val values = previousSweep.samples.map { s ->
+                when (key) {
+                    S21TraceKey.TRANSMISSION_LOSS -> s.transmissionLossDb
+                    S21TraceKey.PHASE -> s.phaseDeg
+                    S21TraceKey.R -> s.r
+                    S21TraceKey.X -> s.x
+                    S21TraceKey.Z_MAG -> s.zMag
+                    S21TraceKey.RAW_MAG -> s.rawMag
+                }
+            }
+            ChartSeries(
+                label = "Prev ${key.shortLabel}",
+                color = colors.traceCompare.copy(alpha = 0.72f),
+                axis = side,
+                values = values,
+                isReference = true,
+                frequenciesHz = prevFreqs,
+            )
+        }
+    } else {
+        emptyList()
+    }
     return S21ChartBuild(
-        data = CartesianChartData(frequenciesHz = freqs, series = series),
+        data = CartesianChartData(frequenciesHz = freqs, series = liveSeries + refSeries),
         leftKeys = leftKeys,
         rightKeys = rightKeys,
     )
