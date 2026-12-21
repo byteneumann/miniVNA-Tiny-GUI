@@ -1,0 +1,877 @@
+package com.minivna.tiny.ui
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Devices
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.minivna.tiny.storage.StorageMediaType
+import com.minivna.tiny.storage.VnaThemeMode
+import com.minivna.tiny.ui.components.NavQuickAccessButtons
+import com.minivna.tiny.ui.components.StorageLocationDialog
+import com.minivna.tiny.ui.format.RfFormatters
+import com.minivna.tiny.ui.screens.CableScreen
+import com.minivna.tiny.ui.screens.CalibrationScreen
+import com.minivna.tiny.ui.screens.ConsoleScreen
+import com.minivna.tiny.ui.screens.DeviceScreen
+import com.minivna.tiny.ui.screens.GeneratorScreen
+import com.minivna.tiny.ui.screens.RlcZizlScreen
+import com.minivna.tiny.ui.screens.S11Screen
+import com.minivna.tiny.ui.screens.S21Screen
+import com.minivna.tiny.ui.theme.VnaTheme
+import com.minivna.tiny.viewmodel.ConnectionKind
+import com.minivna.tiny.viewmodel.ThermalState
+import com.minivna.tiny.viewmodel.ThermalStatus
+import com.minivna.tiny.viewmodel.VnaTab
+import com.minivna.tiny.viewmodel.VnaUiState
+import com.minivna.tiny.viewmodel.VnaViewModel
+import kotlinx.coroutines.launch
+
+private val PRIMARY_TABS = listOf(
+    VnaTab.S11,
+    VnaTab.S21,
+    VnaTab.CALIBRATION,
+)
+
+private val SECONDARY_TABS = listOf(
+    VnaTab.CABLE,
+    VnaTab.RLC_ZIZL,
+    VnaTab.GENERATOR,
+    VnaTab.CONSOLE,
+)
+
+@Composable
+fun MiniVnaTinyApp(
+    viewModel: VnaViewModel,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = VnaTheme.colors
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val graphicsLayer = rememberGraphicsLayer()
+    var showStorageDialog by remember { mutableStateOf(false) }
+    var pendingStoragePickerType by remember { mutableStateOf<StorageMediaType?>(null) }
+    var pinnedSecondaryTab by rememberSaveable { mutableStateOf<VnaTab?>(null) }
+
+    LaunchedEffect(state.activeTab) {
+        if (state.activeTab in SECONDARY_TABS) {
+            pinnedSecondaryTab = state.activeTab
+        }
+    }
+
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        viewModel.clearStatusMessage()
+    }
+
+    val pickStorageFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        val targetType = pendingStoragePickerType
+        pendingStoragePickerType = null
+        if (uri != null && targetType != null) {
+            viewModel.setStorageFolder(targetType, uri)
+        }
+    }
+
+    val launchFolderPicker: (StorageMediaType) -> Unit = { type ->
+        pendingStoragePickerType = type
+        pickStorageFolderLauncher.launch(null)
+    }
+
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = readUriText(context, uri)
+        if (text != null) {
+            viewModel.importCalibrationJsonString(text)
+        }
+    }
+
+    val importSweepLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = readUriText(context, uri)
+        val fileName = queryDisplayName(context, uri)
+        if (text != null) {
+            viewModel.importSweepFile(text, fileName)
+        } else {
+            viewModel.reportStatusMessage("Could not read selected file")
+        }
+    }
+
+    val captureScreenshot: () -> Unit = {
+        coroutineScope.launch {
+            runCatching {
+                val bmp = graphicsLayer.toImageBitmap().asAndroidBitmap()
+                viewModel.saveScreenshot(bmp, state.activeTab.shortTitle)
+            }
+        }
+    }
+
+    val exportActions = buildContextualExports(state.activeTab, viewModel)
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = colors.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            val isLandscape = maxWidth > maxHeight
+
+            val contentArea: @Composable (Modifier) -> Unit = { areaMod ->
+                Box(
+                    modifier = areaMod
+                        .drawWithContent {
+                            graphicsLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(graphicsLayer)
+                        }
+                        .background(colors.background),
+                ) {
+                    ActiveTabContent(
+                        state = state,
+                        isLandscape = isLandscape,
+                        viewModel = viewModel,
+                        onPickStorageFolder = launchFolderPicker,
+                        onResetStorageFolder = viewModel::resetStorageFolder,
+                        onImportCalJson = {
+                            importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                    )
+                }
+            }
+
+            if (isLandscape) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    LandscapeNavRail(
+                        state = state,
+                        pinnedSecondaryTab = pinnedSecondaryTab,
+                        onSelectTab = viewModel::selectTab,
+                        onToggleTheme = viewModel::toggleThemeMode,
+                        onScreenshot = captureScreenshot,
+                        exportActions = exportActions,
+                        onOpenStorageSettings = { showStorageDialog = true },
+                        onLoadSweepFile = { importSweepLauncher.launch(arrayOf("*/*")) },
+                    )
+                    VerticalDivider(color = colors.surfaceBorder)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
+                        if (state.isScanning) {
+                            LinearProgressIndicator(
+                                progress = { state.sweepProgressPct.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp),
+                                color = colors.primaryAccent,
+                                trackColor = colors.surfaceVariant,
+                            )
+                        }
+                        contentArea(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        )
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    PortraitNavStrip(
+                        state = state,
+                        pinnedSecondaryTab = pinnedSecondaryTab,
+                        onSelectTab = viewModel::selectTab,
+                        onToggleTheme = viewModel::toggleThemeMode,
+                        onScreenshot = captureScreenshot,
+                        exportActions = exportActions,
+                        onOpenStorageSettings = { showStorageDialog = true },
+                        onLoadSweepFile = { importSweepLauncher.launch(arrayOf("*/*")) },
+                    )
+                    if (state.isScanning) {
+                        LinearProgressIndicator(
+                            progress = { state.sweepProgressPct.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp),
+                            color = colors.primaryAccent,
+                            trackColor = colors.surfaceVariant,
+                        )
+                    } else {
+                        HorizontalDivider(color = colors.surfaceBorder)
+                    }
+                    contentArea(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showStorageDialog) {
+        StorageLocationDialog(
+            settings = state.storageSettings,
+            onDismiss = { showStorageDialog = false },
+            onPickFolder = launchFolderPicker,
+            onResetFolder = viewModel::resetStorageFolder,
+            onResetAll = viewModel::resetAllStorageToDefault,
+        )
+    }
+}
+
+@Composable
+private fun ActiveTabContent(
+    state: VnaUiState,
+    isLandscape: Boolean,
+    viewModel: VnaViewModel,
+    onPickStorageFolder: (StorageMediaType) -> Unit,
+    onResetStorageFolder: (StorageMediaType) -> Unit,
+    onImportCalJson: () -> Unit,
+) {
+    when (state.activeTab) {
+        VnaTab.DEVICE -> DeviceScreen(
+            state = state,
+            onConnectUsb = viewModel::connectUsb,
+            onConnectSim = viewModel::connectSimulator,
+            onDisconnect = viewModel::disconnect,
+            onRefreshInfo = { viewModel.refreshDeviceInfo(showFeedback = true) },
+            onSelectVirtualDut = viewModel::setVirtualDut,
+            onAutoCalSim = viewModel::autoCalibrateSimulator,
+            onPickStorageFolder = onPickStorageFolder,
+            onResetStorageFolder = onResetStorageFolder,
+            onClearThermalHistory = viewModel::clearThermalHistory,
+            onNavigateTab = viewModel::selectTab,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.S11 -> S11Screen(
+            state = state,
+            isLandscape = isLandscape,
+            onUpdateParams = viewModel::updateS11Params,
+            onToggleTrace = viewModel::toggleS11Trace,
+            onSingleSweep = viewModel::runS11Sweep,
+            onStartContinuous = viewModel::startContinuousS11,
+            onStopSweep = viewModel::stopSweep,
+            onFindMinSwr = viewModel::findS11MinSwr,
+            onSelectViewMode = { mode -> viewModel.setS11ViewMode(isLandscape, mode) },
+            onSelectMarker = viewModel::selectS11ActiveMarker,
+            onMoveMarker = viewModel::moveS11Marker,
+            onAddMarker = viewModel::addS11Marker,
+            onRemoveMarker = viewModel::removeS11Marker,
+            onCycleSwrScale = viewModel::cycleS11SwrScale,
+            onCycleDbScale = viewModel::cycleS11DbScale,
+            onCycleOhmScale = viewModel::cycleS11OhmScale,
+            onToggleResonances = viewModel::toggleShowResonanceMarkers,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.S21 -> S21Screen(
+            state = state,
+            isLandscape = isLandscape,
+            onUpdateParams = viewModel::updateS21Params,
+            onToggleTrace = viewModel::toggleS21Trace,
+            onSingleSweep = viewModel::runS21Sweep,
+            onStartContinuous = viewModel::startContinuousS21,
+            onStopSweep = viewModel::stopSweep,
+            onSelectMarker = viewModel::selectS21ActiveMarker,
+            onMoveMarker = viewModel::moveS21Marker,
+            onAddMarker = viewModel::addS21Marker,
+            onRemoveMarker = viewModel::removeS21Marker,
+            onCycleDbScale = viewModel::cycleS21DbScale,
+            onCycleOhmScale = viewModel::cycleS21OhmScale,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.CALIBRATION -> CalibrationScreen(
+            state = state,
+            isLandscape = isLandscape,
+            zizlPreviewText = viewModel.formatZizlPreviewDisplay(),
+            onUpdateS11CalParams = viewModel::updateCalS11Params,
+            onMatchS11Tab = viewModel::matchCalS11ToSweepTab,
+            onCaptureS11Standard = viewModel::captureS11Standard,
+            onApplyS11Cal = viewModel::applyS11Calibration,
+            onClearS11Cal = viewModel::clearS11Calibration,
+            onUpdateS21CalParams = viewModel::updateCalS21Params,
+            onMatchS21Tab = viewModel::matchCalS21ToSweepTab,
+            onCaptureS21Standard = viewModel::captureS21Standard,
+            onApplyS21Cal = viewModel::applyS21Calibration,
+            onClearS21Cal = viewModel::clearS21Calibration,
+            onUpdateDspConfig = viewModel::updateDspConfig,
+            onSetFilterMode = viewModel::setFilterMode,
+            onRunIqAutoCal = viewModel::runIqAutoCalibration,
+            onResetDspDefaults = viewModel::resetDspDefaults,
+            onUpdateZizl = viewModel::updateZizlSettings,
+            onExportCalJson = viewModel::saveCalibrationJson,
+            onImportCalJson = onImportCalJson,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.CABLE -> CableScreen(
+            state = state,
+            onUpdateParams = viewModel::updateCableParams,
+            onMeasureCable = viewModel::runCableMeasure,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.RLC_ZIZL -> RlcZizlScreen(
+            state = state,
+            isLandscape = isLandscape,
+            onUpdateParams = viewModel::updateRlcParams,
+            onApplyPreset = viewModel::applyRlcPreset,
+            onMeasureRlc = viewModel::runRlcSweep,
+            onSelectViewMode = viewModel::setRlcDisplayMode,
+            onSelectMarker = viewModel::selectRlcActiveMarker,
+            onMoveMarker = viewModel::moveRlcMarker,
+            onAddMarker = viewModel::addRlcMarker,
+            onRemoveMarker = viewModel::removeRlcMarker,
+            onCycleDbScale = viewModel::cycleS11DbScale,
+            onCycleOhmScale = viewModel::cycleS11OhmScale,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.GENERATOR -> GeneratorScreen(
+            state = state,
+            isLandscape = isLandscape,
+            onFreqTextChange = viewModel::updateGenFreqMhz,
+            onTuneOn = viewModel::tuneGenerator,
+            onStopOff = viewModel::stopGenerator,
+            onNudge = viewModel::nudgeGenerator,
+            onSelectPreset = viewModel::selectGeneratorPreset,
+            onAddPreset = viewModel::addCurrentGeneratorPreset,
+            onRemovePreset = viewModel::removeGeneratorPreset,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.CONSOLE -> ConsoleScreen(
+            state = state,
+            onQuickPreset = viewModel::applyQuickRawPreset,
+            onUpdateCmd = viewModel::updateRawCmd,
+            onSendRaw = viewModel::sendRawCommand,
+            onTogglePauseLog = viewModel::toggleWireLogPaused,
+            onClearLog = viewModel::clearWireLog,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun PortraitNavStrip(
+    state: VnaUiState,
+    pinnedSecondaryTab: VnaTab?,
+    onSelectTab: (VnaTab) -> Unit,
+    onToggleTheme: () -> Unit,
+    onScreenshot: () -> Unit,
+    exportActions: List<Pair<String, () -> Unit>>,
+    onOpenStorageSettings: () -> Unit,
+    onLoadSweepFile: () -> Unit,
+) {
+    val colors = VnaTheme.colors
+    var moreOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        color = colors.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            DeviceNavButton(
+                state = state,
+                selected = state.activeTab == VnaTab.DEVICE,
+                onClick = { onSelectTab(VnaTab.DEVICE) },
+            )
+
+            PRIMARY_TABS.forEach { tab ->
+                NavPillItem(
+                    label = tab.shortTitle,
+                    selected = state.activeTab == tab,
+                    onClick = { onSelectTab(tab) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (pinnedSecondaryTab != null) {
+                NavPillItem(
+                    label = pinnedSecondaryTab.shortTitle,
+                    selected = state.activeTab == pinnedSecondaryTab,
+                    onClick = { onSelectTab(pinnedSecondaryTab) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Box {
+                NavPillItem(
+                    label = "More",
+                    selected = false,
+                    onClick = { moreOpen = true },
+                    icon = Icons.Rounded.MoreHoriz,
+                )
+                DropdownMenu(
+                    expanded = moreOpen,
+                    onDismissRequest = { moreOpen = false },
+                ) {
+                    SECONDARY_TABS.forEach { tab ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tab.title,
+                                    fontWeight = if (state.activeTab == tab) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                moreOpen = false
+                                onSelectTab(tab)
+                            },
+                        )
+                    }
+                }
+            }
+
+            NavQuickAccessButtons(
+                onScreenshot = onScreenshot,
+                exportActions = exportActions,
+                onOpenStorageSettings = onOpenStorageSettings,
+                isVertical = false,
+                onLoadSweepFile = onLoadSweepFile,
+            )
+
+            ThemeIconButton(
+                themeMode = state.themeMode,
+                onToggleTheme = onToggleTheme,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LandscapeNavRail(
+    state: VnaUiState,
+    pinnedSecondaryTab: VnaTab?,
+    onSelectTab: (VnaTab) -> Unit,
+    onToggleTheme: () -> Unit,
+    onScreenshot: () -> Unit,
+    exportActions: List<Pair<String, () -> Unit>>,
+    onOpenStorageSettings: () -> Unit,
+    onLoadSweepFile: () -> Unit,
+) {
+    val colors = VnaTheme.colors
+    var moreOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        color = colors.surface,
+        modifier = Modifier
+            .width(64.dp)
+            .fillMaxHeight(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 5.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            DeviceNavButton(
+                state = state,
+                selected = state.activeTab == VnaTab.DEVICE,
+                onClick = { onSelectTab(VnaTab.DEVICE) },
+                isLandscapeRail = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            HorizontalDivider(color = colors.surfaceBorder)
+
+            PRIMARY_TABS.forEach { tab ->
+                NavPillItem(
+                    label = tab.shortTitle,
+                    selected = state.activeTab == tab,
+                    onClick = { onSelectTab(tab) },
+                    height = 38.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (pinnedSecondaryTab != null) {
+                NavPillItem(
+                    label = pinnedSecondaryTab.shortTitle,
+                    selected = state.activeTab == pinnedSecondaryTab,
+                    onClick = { onSelectTab(pinnedSecondaryTab) },
+                    height = 38.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Box {
+                NavPillItem(
+                    label = "More",
+                    selected = false,
+                    onClick = { moreOpen = true },
+                    icon = Icons.Rounded.MoreHoriz,
+                    height = 38.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                DropdownMenu(
+                    expanded = moreOpen,
+                    onDismissRequest = { moreOpen = false },
+                ) {
+                    SECONDARY_TABS.forEach { tab ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tab.title,
+                                    fontWeight = if (state.activeTab == tab) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                moreOpen = false
+                                onSelectTab(tab)
+                            },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            NavQuickAccessButtons(
+                onScreenshot = onScreenshot,
+                exportActions = exportActions,
+                onOpenStorageSettings = onOpenStorageSettings,
+                isVertical = true,
+                onLoadSweepFile = onLoadSweepFile,
+            )
+
+            ThemeIconButton(
+                themeMode = state.themeMode,
+                onToggleTheme = onToggleTheme,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceNavButton(
+    state: VnaUiState,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isLandscapeRail: Boolean = false,
+) {
+    val colors = VnaTheme.colors
+    val dotColor = when {
+        state.connectionKind != ConnectionKind.NONE -> colors.secondaryAccent
+        state.attachedUsbDevices.isNotEmpty() -> colors.tertiaryAccent
+        else -> colors.textSubtle
+    }
+    val thermal = state.thermalStatus
+    val tempText = thermal.tempC?.let { "${RfFormatters.formatFixed(it, 1)}°C" } ?: "—°C"
+    val tempColor = colors.thermalColor(thermal.state)
+    Surface(
+        color = if (selected) colors.primaryAccent.copy(alpha = 0.18f) else colors.surfaceVariant,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) colors.primaryAccent else colors.surfaceBorder,
+        ),
+        modifier = modifier
+            .height(if (isLandscapeRail) 46.dp else 42.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() },
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = if (isLandscapeRail) 2.dp else 6.dp, vertical = 2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Usb,
+                    contentDescription = "Device Screen",
+                    tint = if (selected) colors.primaryAccent else colors.textPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+                if (thermal.calibrationWarning) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = "Calibration temperature drift warning",
+                        tint = colors.thermalCalWarn,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (thermal.tempC != null) tempColor.copy(alpha = 0.16f) else Color.Transparent)
+                    .padding(horizontal = 3.dp, vertical = 0.5.dp),
+            ) {
+                Text(
+                    text = tempText,
+                    fontSize = 10.5.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = tempColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavPillItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 40.dp,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+) {
+    val colors = VnaTheme.colors
+    Surface(
+        color = if (selected) colors.primaryAccent else Color.Transparent,
+        shape = RoundedCornerShape(7.dp),
+        border = if (selected) null else BorderStroke(1.dp, colors.surfaceBorder.copy(alpha = 0.6f)),
+        modifier = modifier
+            .height(height)
+            .clip(RoundedCornerShape(7.dp))
+            .clickable { onClick() },
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = if (icon != null) 6.dp else 2.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (selected) colors.onPrimaryAccent else colors.textPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else {
+                Text(
+                    text = label,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) colors.onPrimaryAccent else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeIconButton(
+    themeMode: VnaThemeMode,
+    onToggleTheme: () -> Unit,
+) {
+    val colors = VnaTheme.colors
+    val isDark = themeMode == VnaThemeMode.DARK
+    Surface(
+        color = colors.surfaceVariant,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, colors.surfaceBorder),
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onToggleTheme() },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                contentDescription = if (isDark) "Switch to Sunlight Light Mode" else "Switch to Night Dark Mode",
+                tint = if (isDark) colors.tertiaryAccent else colors.primaryAccent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+private fun buildContextualExports(
+    tab: VnaTab,
+    viewModel: VnaViewModel,
+): List<Pair<String, () -> Unit>> = when (tab) {
+    VnaTab.DEVICE -> listOf(
+        "Export Calibration JSON" to viewModel::saveCalibrationJson,
+    )
+    VnaTab.S11 -> listOf(
+        "Save S11 CSV" to viewModel::saveS11Csv,
+        "Save Touchstone (.s1p)" to viewModel::saveS11Touchstone,
+    )
+    VnaTab.S21 -> listOf(
+        "Save S21 CSV" to viewModel::saveS21Csv,
+    )
+    VnaTab.CALIBRATION -> listOf(
+        "Export Calibration JSON" to viewModel::saveCalibrationJson,
+    )
+    else -> buildList {
+        if (viewModel.exportS11CsvOrNull() != null) {
+            add("Save S11 CSV" to viewModel::saveS11Csv)
+            add("Save Touchstone (.s1p)" to viewModel::saveS11Touchstone)
+        }
+        if (viewModel.exportS21CsvOrNull() != null) {
+            add("Save S21 CSV" to viewModel::saveS21Csv)
+        }
+        add("Export Calibration JSON" to viewModel::saveCalibrationJson)
+    }
+}
+
+private fun readUriText(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        input.bufferedReader(Charsets.UTF_8).readText()
+    }
+}.getOrNull()
+
+private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx) else null
+        } else {
+            null
+        }
+    }
+}.getOrNull() ?: uri.lastPathSegment
+
+@Preview(name = "Portrait Nav Strip (52dp + Integrated Temp)", device = Devices.PHONE)
+@Composable
+private fun PortraitNavStripPinnedCablePreview() {
+    VnaTheme(darkTheme = true) {
+        PortraitNavStrip(
+            state = VnaUiState(
+                activeTab = VnaTab.CABLE,
+                connectionKind = ConnectionKind.USB,
+                tempC = 47.0,
+                thermalStatus = ThermalStatus(
+                    tempC = 47.0,
+                    state = ThermalState.STABLE,
+                    rateCPerMin = 0.08,
+                    isConverged = true,
+                ),
+            ),
+            pinnedSecondaryTab = VnaTab.CABLE,
+            onSelectTab = {},
+            onToggleTheme = {},
+            onScreenshot = {},
+            exportActions = emptyList(),
+            onOpenStorageSettings = {},
+            onLoadSweepFile = {},
+        )
+    }
+}
+
+@Preview(name = "Landscape Nav Rail (Integrated Temp)", device = "spec:width=120dp,height=420dp,dpi=320")
+@Composable
+private fun LandscapeNavRailPreview() {
+    VnaTheme(darkTheme = true) {
+        Row {
+            LandscapeNavRail(
+                state = VnaUiState(
+                    activeTab = VnaTab.S11,
+                    connectionKind = ConnectionKind.USB,
+                    tempC = 26.5,
+                    thermalStatus = ThermalStatus(tempC = 26.5, state = ThermalState.COLD),
+                ),
+                pinnedSecondaryTab = VnaTab.CABLE,
+                onSelectTab = {},
+                onToggleTheme = {},
+                onScreenshot = {},
+                exportActions = emptyList(),
+                onOpenStorageSettings = {},
+                onLoadSweepFile = {},
+            )
+        }
+    }
+}

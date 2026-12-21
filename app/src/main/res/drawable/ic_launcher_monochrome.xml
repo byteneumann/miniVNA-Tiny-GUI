@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Dual top SMA connectors (TX / RX) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40.8,26.2h1.4v1.8h-1.4zM38.5,28h6v4.2h-6zM37.8,32.2h7.4v1.8h-7.4z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M65.8,26.2h1.4v1.8h-1.4zM63.5,28h6v4.2h-6zM62.8,32.2h7.4v1.8h-7.4z" />
+
+    <!-- Rounded enclosure outline -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36.5,34L71.5,34A4.5,4.5 0,0 1,76 38.5L76,70.5A4.5,4.5 0,0 1,71.5 75L36.5,75A4.5,4.5 0,0 1,32 70.5L32,38.5A4.5,4.5 0,0 1,36.5 34Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+
+    <!-- Smith chart outer ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,42.3a12.2,12.2 0,1 0,0.01 0Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8" />
+
+    <!-- Smith chart real axis and R=1 tangent circle -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41.8,54.5h24.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.1" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M60.1,48.4a6.1,6.1 0,1 0,0.01 0Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.1" />
+
+    <!-- Smith sweep arc and resonance marker dot -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46.2,59.4C48.2,52.0 54.0,49.4 56.8,50.2C59.4,51.0 61.5,52.5 62.8,54.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.3" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M56.6,48.0a2.1,2.1 0,1 0,0.01 0Z" />
+
+    <!-- Left-aligned bottom USB plug boot, strain relief, and cord -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M38.5,75h6v7.0a1.2,1.2 0,0 1,-1.2 1.2h-3.6a1.2,1.2 0,0 1,-1.2 -1.2z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M39.8,83.2h3.4v4.0h-3.4z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40.3,87.2h2.4v20.8h-2.4z" />
+</vector>

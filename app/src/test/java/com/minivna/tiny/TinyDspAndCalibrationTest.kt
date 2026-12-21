@@ -1,0 +1,491 @@
+package com.minivna.tiny
+
+import com.minivna.tiny.client.MiniVnaTinyClient
+import com.minivna.tiny.dsp.Complex
+import com.minivna.tiny.dsp.DspConfig
+import com.minivna.tiny.dsp.FilterMode
+import com.minivna.tiny.dsp.S11Calibration
+import com.minivna.tiny.dsp.S11ErrorTerms
+import com.minivna.tiny.dsp.TinyDsp
+import com.minivna.tiny.dsp.TransmissionLineZizl
+import com.minivna.tiny.dsp.wrapPhase180
+import com.minivna.tiny.protocol.RawSample
+import com.minivna.tiny.protocol.RawScanBlock
+import com.minivna.tiny.protocol.ScanMode
+import com.minivna.tiny.transport.SimCalStandard
+import com.minivna.tiny.transport.SimulatedVnaTransport
+import com.minivna.tiny.transport.VirtualDut
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+
+class TinyDspAndCalibrationTest {
+
+    @Test
+    fun `wrapPhase180 wraps into open-180 to 180 via plus or minus 360 deg`() {
+        assertEquals(180.0, wrapPhase180(180.0), 1e-9)
+        assertEquals(180.0, wrapPhase180(-180.0), 1e-9)
+        assertEquals(-179.0, wrapPhase180(181.0), 1e-9)
+        assertEquals(179.0, wrapPhase180(-181.0), 1e-9)
+        assertEquals(180.0, wrapPhase180(540.0), 1e-9)
+        assertEquals(0.0, wrapPhase180(-360.0), 1e-9)
+    }
+
+    @Test
+    fun `switch-point peak suppression replaces glitch samples at 1_045 GHz and 1_525 GHz`() {
+        val samples = listOf(
+            RawSample(1_000_000_000L, 10.0, 0.0, 10.0, 0.0, 10.0, 10.0),
+            RawSample(1_040_000_000L, 10.0, 0.0, 10.0, 0.0, 10.0, 10.0),
+            RawSample(1_050_000_000L, 99.0, 0.0, 99.0, 0.0, 99.0, 99.0),
+            RawSample(1_520_000_000L, 20.0, 0.0, 20.0, 0.0, 20.0, 20.0),
+            RawSample(1_530_000_000L, 88.0, 0.0, 88.0, 0.0, 88.0, 88.0),
+            RawSample(1_600_000_000L, 20.0, 0.0, 20.0, 0.0, 20.0, 20.0),
+        )
+        val cleaned = TinyDsp.suppressSwitchPoints(samples)
+        assertEquals(10.0, cleaned[2].i, 0.0)
+        assertEquals(1_050_000_000L, cleaned[2].frequencyHz)
+        assertEquals(20.0, cleaned[4].i, 0.0)
+        assertEquals(1_530_000_000L, cleaned[4].frequencyHz)
+    }
+
+    @Test
+    fun `temperature and I Q compensation is OFF by default and matches Tiny formula when enabled`() {
+        val defaultCfg = DspConfig()
+        assertFalse("Temp & I/Q comp must default to OFF", defaultCfg.enableTempIqComp)
+        val passthrough = TinyDsp.applyTempAndIqCompensation(1000.0, 2000.0, 30.0, defaultCfg)
+        assertEquals(1000.0, passthrough.re, 1e-9)
+        assertEquals(2000.0, passthrough.im, 1e-9)
+
+        val enabledCfg = defaultCfg.copy(
+            enableTempIqComp = true,
+            tempCorrection = 0.011,
+            gainCorrection = 1.05,
+            phaseCorrectionDeg = 5.0,
+        )
+        val res = TinyDsp.applyTempAndIqCompensation(1000.0, 2000.0, 30.0, enabledCfg)
+        val tcf = 1.0 - (40.0 - 30.0) * 0.011
+        val iT = 1000.0 * tcf
+        val qT = 2000.0 * tcf
+        val rad = 5.0 * PI / 180.0
+        val expectedQ = (qT * 1.05 - iT * sin(rad)) / cos(rad)
+        assertTrue(abs(res.re - iT) < 1e-9)
+        assertTrue(abs(res.im - expectedQ) < 1e-9)
+    }
+
+    @Test
+    fun `linear calibration interpolation interpolates complex error terms`() {
+        val pts = listOf(
+            S11ErrorTerms(10_000_000L, Complex(0.0, 0.0), Complex(0.0, 0.0), Complex(1.0, 0.0)),
+            S11ErrorTerms(20_000_000L, Complex(10.0, -4.0), Complex(2.0, 2.0), Complex(5.0, 8.0)),
+        )
+        val mid = TinyDsp.interpolateS11CalibrationPoint(pts, 12_500_000L)!!
+        assertEquals(2.5, mid.e00.re, 1e-9)
+        assertEquals(-1.0, mid.e00.im, 1e-9)
+        assertEquals(2.0, mid.deltaE.re, 1e-9)
+        assertEquals(2.0, mid.deltaE.im, 1e-9)
+    }
+
+    @Test
+    fun `end-to-end Simulator and Client covers SOL, S11, S21 BPF, RLC, crystal, cable, generator, auto-IQ`() = runTest {
+        val tr = SimulatedVnaTransport()
+        tr.connect()
+        val client = MiniVnaTinyClient(tr)
+
+        val status = client.getDeviceStatus()
+        assertTrue(status.isTiny)
+        assertTrue(abs(status.voltageV - 4.98) < 0.05)
+        assertEquals(42.5, status.tempC, 1e-9)
+
+        val cfg = DspConfig(enableTempIqComp = true, filterMode = FilterMode.NONE, peakSuppression = true)
+
+        // 1. S11 SOL calibration (1-150 MHz, 300 pts)
+        tr.calStandardOverride = SimCalStandard.OPEN
+        val openBlock = client.scan(ScanMode.S11, 1_000_000L, 150_000_000L, 300)
+        tr.calStandardOverride = SimCalStandard.SHORT
+        val shortBlock = client.scan(ScanMode.S11, 1_000_000L, 150_000_000L, 300)
+        tr.calStandardOverride = SimCalStandard.LOAD
+        val loadBlock = client.scan(ScanMode.S11, 1_000_000L, 150_000_000L, 300)
+        tr.calStandardOverride = null
+        val s11Cal = TinyDsp.buildS11CalibrationPoints(openBlock, shortBlock, loadBlock, cfg)
+
+        // Verify Load re-scan yields RL < -40 dB and Z ~ 50 Ohm
+        val loadSweep = TinyDsp.computeS11Sweep(loadBlock, s11Cal, cfg)
+        assertTrue(loadSweep.samples[150].returnLossDb < -40.0)
+        assertTrue(abs(loadSweep.samples[150].r - 50.0) < 0.5)
+
+        // Verify 145 MHz dipole antenna resonance (with interpolation on 130-160 MHz grid)
+        tr.virtualDut = VirtualDut.ANTENNA_145MHZ
+        val antRaw = client.scan(ScanMode.S11, 130_000_000L, 160_000_000L, 151)
+        val antSweep = TinyDsp.computeS11Sweep(antRaw, s11Cal, cfg)
+        val minSwrSample = antSweep.samples.minBy { it.swr }
+        assertTrue(abs(minSwrSample.frequencyHz - 145_000_000L) <= 500_000L)
+        assertTrue(minSwrSample.swr < 1.15)
+
+        // Verify Touchstone & CSV export
+        assertTrue(TinyDsp.exportTouchstoneS1p(antSweep).contains("# HZ S RI R 50"))
+        assertTrue(TinyDsp.exportS11Csv(antSweep).startsWith("frequency_hz,rl_db,"))
+
+        // 2. S21 Thru-Isolation calibration & 50 MHz BPF
+        tr.calStandardOverride = SimCalStandard.ISO
+        val tOpen = client.scan(ScanMode.S21, 40_000_000L, 60_000_000L, 201)
+        tr.calStandardOverride = SimCalStandard.THRU
+        val tLoop = client.scan(ScanMode.S21, 40_000_000L, 60_000_000L, 201)
+        tr.calStandardOverride = null
+        val s21Cal = TinyDsp.buildS21CalibrationPoints(tOpen, tLoop, cfg)
+
+        tr.virtualDut = VirtualDut.BPF_50MHZ
+        val bpfRaw = client.scan(ScanMode.S21, 40_000_000L, 60_000_000L, 201)
+        val bpfSweep = TinyDsp.computeS21Sweep(bpfRaw, s21Cal, cfg)
+        val bpfAnalysis = TinyDsp.analyzeS21Filter(bpfSweep.samples)!!
+        assertTrue(abs(bpfAnalysis.peakFreqHz - 50_000_000L) <= 200_000L)
+        assertTrue(abs(bpfAnalysis.peakLossDb - -1.5) < 0.25)
+        assertTrue(abs(bpfAnalysis.bwHz!! - 4_000_000.0) < 350_000.0)
+
+        // 3. Inductor 1 uH + SRF analysis
+        tr.virtualDut = VirtualDut.INDUCTOR_1UH
+        val indRaw = client.scan(ScanMode.S11, 1_000_000L, 150_000_000L, 300)
+        val indSweep = TinyDsp.computeS11Sweep(indRaw, s11Cal, cfg)
+        val indRes = TinyDsp.analyzeComponentAndResonance(indSweep.samples)!!
+        assertEquals("Inductor", indRes.componentType)
+        assertTrue(abs(indRes.primaryValue.value - 1e-6) < 0.2e-6)
+        assertNotNull(indRes.srfHz)
+        assertTrue(abs(indRes.srfHz!! - 112_540_000.0) < 2_500_000.0)
+        val rlcPt = TinyDsp.analyzeRlcAtPoint(indSweep.samples[20])
+        assertTrue(rlcPt.rp!! >= rlcPt.rs)
+
+        // 4. 10 MHz crystal series/parallel resonance
+        tr.virtualDut = VirtualDut.XTAL_10MHZ
+        val xtalRaw = client.scan(ScanMode.S11, 9_950_000L, 10_080_000L, 400)
+        val xtalSweep = TinyDsp.computeS11Sweep(xtalRaw, s11Cal, cfg)
+        val xtalRes = TinyDsp.analyzeComponentAndResonance(xtalSweep.samples)!!
+        assertTrue(abs(xtalRes.fSeriesHz - 10_000_000.0) < 5_000.0)
+        assertNotNull(xtalRes.fParallelHz)
+        assertTrue(abs(xtalRes.fParallelHz!! - 10_023_000.0) < 5_000.0)
+
+        // 5. 3.5 m RG-58 coax cable length & one-way loss
+        tr.virtualDut = VirtualDut.COAX_3M5_RG58
+        val cableRaw = client.scan(ScanMode.S11, 1_000_000L, 120_000_000L, 800)
+        val cableSweep = TinyDsp.computeS11Sweep(cableRaw, s11Cal, cfg)
+        val cableRes = TinyDsp.analyzeCable(cableSweep.samples, velocityFactor = 0.66, knownLengthM = 3.5)!!
+        assertTrue(cableRes.crossings.size >= 3)
+        assertTrue(abs(cableRes.lengthM!! - 3.5) < 0.08)
+        assertTrue(abs(cableRes.computedVf!! - 0.66) < 0.015)
+        assertTrue(cableRes.crossings[0].oneWayLossDb > 0.1 && cableRes.crossings[0].oneWayLossDb < 2.0)
+
+        // 6. Generator start / stop (12 dummy bytes drained cleanly)
+        client.startGenerator(145_500_000L)
+        assertEquals(145_500_000L, tr.generatorFreqHz)
+        client.stopGenerator()
+        assertEquals(0L, tr.generatorFreqHz)
+
+        // 7. I/Q Auto-Calibration on 100-200 MHz open coax + overscan averaging + MA4 filter
+        tr.virtualDut = VirtualDut.COAX_3M5_RG58
+        val autoCalRaw = client.scan(ScanMode.S11, 100_000_000L, 200_000_000L, 200, overscans = 2)
+        val autoCalRes = TinyDsp.runIqAutoCalibration(autoCalRaw, openBlock, shortBlock, loadBlock, cfg)
+        assertTrue(autoCalRes.gainCorrection in 0.5..2.0)
+        assertTrue(autoCalRes.phaseCorrectionDeg in -20.0..20.0)
+        assertTrue(autoCalRes.minDiffMagnitude.isFinite())
+
+        val averaged = TinyDsp.averageRawBlocks(listOf(openBlock, openBlock))
+        assertEquals(2, averaged.overscans)
+        val smoothed = TinyDsp.applyMovingAverage(openBlock.samples, FilterMode.MA4)
+        assertEquals(openBlock.samples.size, smoothed.size)
+
+        tr.disconnect()
+    }
+
+    @Test
+    fun `uncalibrated S11 with real-device raw magnitudes is not clipped flat`() {
+        val n = 200
+        val samples = List(n) { k ->
+            val f = (1e6 + (k * (3e9 - 1e6)) / (n - 1)).toLong()
+            val m = 3e6 * (1e5 / 3e6).pow(k.toDouble() / (n - 1))
+            RawSample(f, 0.0, 0.0, 0.0, 0.0, m, 0.0)
+        }
+        val block = RawScanBlock(
+            mode = ScanMode.S11,
+            startHz = samples.first().frequencyHz,
+            stopHz = samples.last().frequencyHz,
+            numSamples = n,
+            tempC = 40.0,
+            samples = samples,
+        )
+        val sw = TinyDsp.computeS11Sweep(block, null, DspConfig())
+        val rl = sw.samples.map { it.returnLossDb }
+        val swr = sw.samples.map { it.swr }
+        assertTrue(rl.all { it.isFinite() })
+        assertTrue("RL trace must show shape, not a flat 0 dB line", rl.max() - rl.min() > 20.0)
+        assertTrue("uncalibrated SWR must stay bounded, got ${swr.max()}", swr.max() <= 25.0)
+        assertTrue(sw.samples.all { it.swr.isFinite() && it.r.isFinite() && it.x.isFinite() })
+    }
+
+    @Test
+    fun `narrowband noisy uncalibrated S11 with single glitch spike keeps noise visible and SWR bounded`() {
+        val n = 300
+        val samples = List(n) { k ->
+            val f = (130e6 + (k * (160e6 - 130e6)) / (n - 1)).toLong()
+            val m = if (k == 150) 5_000_000.0 else 1_500_000.0 + sin(k * 1.7) * 20_000.0
+            val ph = 0.3 + cos(k * 0.9) * 0.15
+            RawSample(f, 0.0, 0.0, 0.0, 0.0, m * cos(ph), m * sin(ph))
+        }
+        val block = RawScanBlock(
+            mode = ScanMode.S11,
+            startHz = samples.first().frequencyHz,
+            stopHz = samples.last().frequencyHz,
+            numSamples = n,
+            tempC = 40.0,
+            samples = samples,
+        )
+        val sw = TinyDsp.computeS11Sweep(block, null, DspConfig())
+        val nonGlitchRl = sw.samples.filterIndexed { idx, _ -> idx != 150 }.map { it.returnLossDb }
+        val rlSpan = nonGlitchRl.max() - nonGlitchRl.min()
+        val swr = sw.samples.map { it.swr }
+        val uVals = sw.samples.map { it.u }
+        val vVals = sw.samples.map { it.v }
+
+        assertTrue("expected visible dBFS noise span, got $rlSpan", rlSpan > 0.15 && rlSpan < 1.0)
+        assertTrue("SWR must not spike on outlier, got ${swr.max()}", swr.max() <= 25.0)
+        assertTrue(sw.samples.all { hypot(it.u, it.v) < 1.0 })
+        assertTrue(uVals.max() - uVals.min() > 0.05)
+        assertTrue(vVals.max() - vVals.min() > 0.05)
+    }
+
+    @Test
+    fun `calibrated S11 SWR has no discontinuity near Gamma=1 and caps at 999_9`() {
+        val cal = S11Calibration(
+            calTempC = 40.0,
+            startHz = 100_000_000L,
+            stopHz = 200_000_000L,
+            numSamples = 2,
+            points = listOf(
+                S11ErrorTerms(100_000_000L, Complex.ZERO, Complex.ZERO, Complex(-1.0, 0.0)),
+                S11ErrorTerms(200_000_000L, Complex.ZERO, Complex.ZERO, Complex(-1.0, 0.0)),
+            ),
+        )
+        val cfg = DspConfig(enableTempIqComp = false, peakSuppression = false)
+        val samples = listOf(
+            RawSample(100_000_000L, 0.0, 0.0, 0.0, 0.0, 0.99, 0.0),
+            RawSample(150_000_000L, 0.0, 0.0, 0.0, 0.0, 0.99989, 0.0),
+            RawSample(200_000_000L, 0.0, 0.0, 0.0, 0.0, 1.05, 0.0),
+        )
+        val block = RawScanBlock(
+            mode = ScanMode.S11,
+            startHz = 100_000_000L,
+            stopHz = 200_000_000L,
+            numSamples = 3,
+            tempC = 40.0,
+            samples = samples,
+        )
+        val sw = TinyDsp.computeS11Sweep(block, cal, cfg)
+        assertTrue(sw.samples[0].swr < 250.0)
+        assertEquals(999.9, sw.samples[1].swr, 0.0)
+        assertEquals(999.9, sw.samples[2].swr, 0.0)
+        assertTrue(sw.samples.all { it.swr <= 999.9 })
+    }
+
+    @Test
+    fun `uncalibrated S21 uses ADC_FULL_SCALE so strong hardware signals stay at or below 0 dBFS`() {
+        val samples = listOf(
+            RawSample(10_000_000L, 0.0, 0.0, 0.0, 0.0, 3_000_000.0, 0.0),
+            RawSample(50_000_000L, 0.0, 0.0, 0.0, 0.0, 150_000.0, 0.0),
+        )
+        val block = RawScanBlock(
+            mode = ScanMode.S21,
+            startHz = 10_000_000L,
+            stopHz = 50_000_000L,
+            numSamples = 2,
+            tempC = 40.0,
+            samples = samples,
+        )
+        val sw = TinyDsp.computeS21Sweep(block, null, DspConfig())
+        assertTrue(sw.samples[0].transmissionLossDb < 0.0 && sw.samples[0].transmissionLossDb > -10.0)
+        assertTrue(sw.samples[1].transmissionLossDb < sw.samples[0].transmissionLossDb)
+        assertTrue(abs(sw.samples[0].mag - (3_000_000.0 / TinyDsp.ADC_FULL_SCALE)) < 1e-9)
+    }
+
+    @Test
+    fun `FIR presets have exact lengths, preserve DC, and smooth noise`() {
+        assertEquals(45, FilterMode.FIR_LP_300_10K_45.taps.size)
+        assertEquals(45, FilterMode.FIR_LP_100_1K_45.taps.size)
+        assertEquals(77, FilterMode.FIR_LP_250_1K_77.taps.size)
+        assertEquals(77, FilterMode.FIR_LP_100_1K_77.taps.size)
+        assertEquals(77, FilterMode.FIR_BP_4K_6K_20K_77.taps.size)
+
+        val n = 200
+        val constSamples = List(n) { k ->
+            RawSample(1_000_000L + k * 100_000L, 0.0, 0.0, 0.0, 0.0, 1000.0, -500.0)
+        }
+        val lpModes = listOf(
+            FilterMode.FIR_LP_300_10K_45,
+            FilterMode.FIR_LP_100_1K_45,
+            FilterMode.FIR_LP_250_1K_77,
+            FilterMode.FIR_LP_100_1K_77,
+        )
+        for (mode in lpModes) {
+            val tapSum = mode.taps.sum()
+            val out = TinyDsp.applyFirFilter(constSamples, mode)
+            assertTrue(abs(out[100].i - 1000.0 * tapSum) < 1e-6)
+            assertTrue(abs(out[100].q - (-500.0 * tapSum)) < 1e-6)
+            if (mode != FilterMode.FIR_LP_300_10K_45) {
+                assertTrue(abs(tapSum - 1.0) < 1e-3)
+            } else {
+                assertTrue(abs(tapSum - 0.950126) < 1e-6)
+            }
+        }
+        val bpSum = FilterMode.FIR_BP_4K_6K_20K_77.taps.sum()
+        assertTrue(abs(bpSum) < 1e-4)
+
+        val noisy = List(n) { k ->
+            RawSample(1_000_000L + k * 100_000L, 0.0, 0.0, 0.0, 0.0, 1000.0 + (if (k % 2 == 0) 200.0 else -200.0), 0.0)
+        }
+        val bpOut = TinyDsp.applyFirFilter(noisy, FilterMode.FIR_BP_4K_6K_20K_77)
+        assertTrue(bpOut.all { it.i.isFinite() && it.q.isFinite() })
+        val lpOut = TinyDsp.applyFirFilter(noisy, FilterMode.FIR_LP_100_1K_77)
+        assertTrue(abs(lpOut[100].i - 1000.0) < 20.0)
+    }
+
+    @Test
+    fun `ZIZL transmission line transform matches quarter-wave formula and de-embeds cleanly`() {
+        val freqHz = 100_000_000.0
+        val vfHf = 0.66
+        val lenQuarterFt = (TransmissionLineZizl.TL_SL * vfHf) / (4.0 * 100.0)
+        val zIn = TransmissionLineZizl.transformImpedanceZizl(
+            zLoad = Complex(25.0, 0.0),
+            freqHz = freqHz,
+            lenFt = lenQuarterFt,
+            z0Hf = 50.0,
+            vfHf = vfHf,
+            k0 = 0.0,
+            k1 = 0.0,
+            k2 = 0.0,
+        )
+        assertTrue("expected 100 ohm, got ${zIn.re}", abs(zIn.re - 100.0) < 1e-6)
+        assertTrue("expected 0 j, got ${zIn.im}", abs(zIn.im) < 1e-6)
+
+        val dutZ = Complex(37.5, -24.2)
+        val rg58 = TransmissionLineZizl.COAX_TL_PRESETS.first { it.id == "rg58" }
+        val measZ = TransmissionLineZizl.transformImpedanceZizl(
+            zLoad = dutZ,
+            freqHz = 145_000_000.0,
+            lenFt = 10.0,
+            z0Hf = rg58.z0Hf,
+            vfHf = rg58.vfHf,
+            k0 = rg58.k0,
+            k1 = rg58.k1,
+            k2 = rg58.k2,
+        )
+        val recoveredZ = TransmissionLineZizl.deembedImpedanceZizl(
+            zMeasured = measZ,
+            freqHz = 145_000_000.0,
+            lenFt = 10.0,
+            z0Hf = rg58.z0Hf,
+            vfHf = rg58.vfHf,
+            k0 = rg58.k0,
+            k1 = rg58.k1,
+            k2 = rg58.k2,
+        )
+        assertTrue("re mismatch: ${recoveredZ.re}", abs(recoveredZ.re - dutZ.re) < 1e-6)
+        assertTrue("im mismatch: ${recoveredZ.im}", abs(recoveredZ.im - dutZ.im) < 1e-6)
+    }
+
+    @Test
+    fun `simulator excludes cal standards from VirtualDut and models multiband HF and discone antennas`() = runTest {
+        assertTrue(VirtualDut.entries.none { it.id.startsWith("cal_") })
+
+        val tr = SimulatedVnaTransport()
+        tr.connect()
+        val client = MiniVnaTinyClient(tr)
+        val cfg = DspConfig(enableTempIqComp = false, filterMode = FilterMode.NONE, peakSuppression = true)
+
+        // Multiband HF fan dipole calibrated on 1-40 MHz
+        tr.calStandardOverride = SimCalStandard.OPEN
+        val hfOpen = client.scan(ScanMode.S11, 1_000_000L, 40_000_000L, 400)
+        tr.calStandardOverride = SimCalStandard.SHORT
+        val hfShort = client.scan(ScanMode.S11, 1_000_000L, 40_000_000L, 400)
+        tr.calStandardOverride = SimCalStandard.LOAD
+        val hfLoad = client.scan(ScanMode.S11, 1_000_000L, 40_000_000L, 400)
+        tr.calStandardOverride = null
+        val hfCal = TinyDsp.buildS11CalibrationPoints(hfOpen, hfShort, hfLoad, cfg)
+
+        tr.virtualDut = VirtualDut.ANTENNA_HF_MULTIBAND
+        val hfRaw = client.scan(ScanMode.S11, 1_000_000L, 40_000_000L, 400)
+        val hfSweep = TinyDsp.computeS11Sweep(hfRaw, hfCal, cfg)
+        assertTrue("Expected passive |Γ| < 1 on HF multiband", hfSweep.samples.all { it.mag < 1.0 })
+        val hfResonances = TinyDsp.detectS11Resonances(hfSweep.samples)
+        assertEquals("Expected 4 resonances on fan dipole, got ${hfResonances.map { it.frequencyHz / 1e6 }}", 4, hfResonances.size)
+        val expectedMhz = listOf(7.1, 14.2, 21.2, 28.5)
+        expectedMhz.zip(hfResonances).forEach { (targetMhz, res) ->
+            val actualMhz = res.frequencyHz / 1e6
+            assertTrue("Expected resonance near $targetMhz MHz, got $actualMhz MHz", abs(actualMhz - targetMhz) <= 0.5)
+            assertTrue("Expected SWR < 1.4 near $targetMhz MHz, got ${res.swr}", res.swr < 1.4)
+        }
+
+        // Wideband discone calibrated on 20-3000 MHz
+        tr.calStandardOverride = SimCalStandard.OPEN
+        val dOpen = client.scan(ScanMode.S11, 20_000_000L, 3_000_000_000L, 300)
+        tr.calStandardOverride = SimCalStandard.SHORT
+        val dShort = client.scan(ScanMode.S11, 20_000_000L, 3_000_000_000L, 300)
+        tr.calStandardOverride = SimCalStandard.LOAD
+        val dLoad = client.scan(ScanMode.S11, 20_000_000L, 3_000_000_000L, 300)
+        tr.calStandardOverride = null
+        val dCal = TinyDsp.buildS11CalibrationPoints(dOpen, dShort, dLoad, cfg)
+
+        tr.virtualDut = VirtualDut.ANTENNA_DISCONE
+        val dRaw = client.scan(ScanMode.S11, 20_000_000L, 3_000_000_000L, 300)
+        val dSweep = TinyDsp.computeS11Sweep(dRaw, dCal, cfg)
+        assertTrue("Expected passive |Γ| < 1 on discone", dSweep.samples.all { it.mag < 1.0 })
+        val lowBand = dSweep.samples.filter { it.frequencyHz in 20_000_000L..40_000_000L }
+        assertTrue("Expected low-band SWR > 10.0 below cutoff, got ${lowBand.map { it.swr }}", lowBand.all { it.swr > 10.0 })
+        val passBand = dSweep.samples.filter { it.frequencyHz in 120_000_000L..2_500_000_000L }
+        val maxPassSwr = passBand.maxOf { it.swr }
+        assertTrue("Expected broadband SWR < 2.0 across 120-2500 MHz, got $maxPassSwr", maxPassSwr < 2.0)
+
+        tr.disconnect()
+    }
+
+    @Test
+    fun `simulator 2m antenna on VHF detects ~145 MHz resonance both uncalibrated and calibrated`() = runTest {
+        val tr = SimulatedVnaTransport()
+        tr.connect()
+        tr.virtualDut = VirtualDut.ANTENNA_145MHZ
+        val client = MiniVnaTinyClient(tr)
+        val cfg = DspConfig(enableTempIqComp = false, filterMode = FilterMode.NONE, peakSuppression = true)
+
+        // Uncalibrated VHF sweep (e.g., USB cal paused in Simulator mode)
+        val raw = client.scan(ScanMode.S11, 100_000_000L, 180_000_000L, 300)
+        val uncalSweep = TinyDsp.computeS11Sweep(raw, s11Cal = null, cfg = cfg)
+        val uncalRes = TinyDsp.detectS11Resonances(uncalSweep.samples)
+        assertTrue(
+            "Expected resonance near 145 MHz uncalibrated, got ${uncalRes.map { it.frequencyHz / 1e6 }}",
+            uncalRes.any { abs(it.frequencyHz / 1e6 - 145.0) <= 5.0 },
+        )
+
+        // Calibrated Simulator SOL sweep
+        tr.calStandardOverride = SimCalStandard.OPEN
+        val open = client.scan(ScanMode.S11, 100_000_000L, 180_000_000L, 300)
+        tr.calStandardOverride = SimCalStandard.SHORT
+        val short = client.scan(ScanMode.S11, 100_000_000L, 180_000_000L, 300)
+        tr.calStandardOverride = SimCalStandard.LOAD
+        val load = client.scan(ScanMode.S11, 100_000_000L, 180_000_000L, 300)
+        tr.calStandardOverride = null
+        val simCal = TinyDsp.buildS11CalibrationPoints(open, short, load, cfg)
+
+        val calSweep = TinyDsp.computeS11Sweep(raw, s11Cal = simCal, cfg = cfg)
+        val calRes = TinyDsp.detectS11Resonances(calSweep.samples)
+        assertTrue(
+            "Expected resonance near 145 MHz calibrated, got ${calRes.map { it.frequencyHz / 1e6 }}",
+            calRes.any { abs(it.frequencyHz / 1e6 - 145.0) <= 2.0 },
+        )
+
+        tr.disconnect()
+    }
+}
