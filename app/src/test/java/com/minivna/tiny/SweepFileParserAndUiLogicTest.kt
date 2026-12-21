@@ -1105,6 +1105,32 @@ class SweepFileParserAndUiLogicTest {
         assertNull(tracker.onUnlocked(nowMs = 5_000L))
     }
 
+    @Test
+    fun `graph trace color map provides distinct colors for dark and light themes`() {
+        listOf(DarkVnaPalette, LightVnaPalette).forEach { p ->
+            val traceColors = listOf(
+                p.traceRl,
+                p.traceSwr,
+                p.tracePhase,
+                p.traceZMag,
+                p.traceR,
+                p.traceX,
+                p.traceRaw,
+                p.traceCompare,
+            )
+            assertEquals("Expected 8 distinct trace colors (isDark=${p.isDark})", 8, traceColors.toSet().size)
+        }
+        assertEquals(0xFFFF3232, S11TraceKey.RETURN_LOSS.colorHex)
+        assertEquals(0xFFFFFF00, S11TraceKey.SWR.colorHex)
+        assertEquals(0xFFFFA500, S11TraceKey.R.colorHex)
+        assertEquals(0xFF6464FF, S11TraceKey.X.colorHex)
+        assertEquals(0xFF64FAFA, S11TraceKey.Z_MAG.colorHex)
+        assertEquals(0xFF19FF19, S11TraceKey.PHASE.colorHex)
+        assertEquals(0xFFCBD5E1, S11TraceKey.RAW_MAG.colorHex)
+        assertEquals(0xFFFF3232, S21TraceKey.TRANSMISSION_LOSS.colorHex)
+        assertEquals(0xFF19FF19, S21TraceKey.PHASE.colorHex)
+    }
+
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {
         val mag = hypot(u, v)
         val rl = 20.0 * log10(mag.coerceAtLeast(1e-6))

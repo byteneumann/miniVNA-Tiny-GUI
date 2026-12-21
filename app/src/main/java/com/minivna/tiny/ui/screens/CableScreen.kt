@@ -444,7 +444,7 @@ private fun buildCablePhaseChartData(
             ChartSeries("RL", colors.traceRl, AxisSide.LEFT, sweep.samples.map { it.returnLossDb }),
             ChartSeries(
                 "Phase",
-                colors.traceSwr,
+                colors.tracePhase,
                 AxisSide.RIGHT,
                 sweep.samples.map { it.phaseDeg },
                 fixedMin = -180.0,

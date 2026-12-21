@@ -89,13 +89,13 @@ enum class S11TraceKey(
     val colorHex: Long,
     val isRightAxis: Boolean,
 ) {
-    RETURN_LOSS("RL", "RL (dB)", 0xFF38BDF8, false),
-    SWR("SWR", "SWR", 0xFFFACC15, true),
-    R("R", "R (Ω)", 0xFFFB923C, true),
-    X("X", "X (Ω)", 0xFFF472B6, true),
-    Z_MAG("|Z|", "|Z| (Ω)", 0xFF34D399, true),
-    PHASE("φ", "Phase (°)", 0xFFA78BFA, true),
-    RAW_MAG("Raw", "Raw |I+jQ|", 0xFF94A3B8, true),
+    RETURN_LOSS("RL", "RL (dB)", 0xFFFF3232, false),
+    SWR("SWR", "SWR", 0xFFFFFF00, true),
+    R("R", "R (Ω)", 0xFFFFA500, true),
+    X("X", "X (Ω)", 0xFF6464FF, true),
+    Z_MAG("|Z|", "|Z| (Ω)", 0xFF64FAFA, true),
+    PHASE("φ", "Phase (°)", 0xFF19FF19, true),
+    RAW_MAG("Raw", "Raw |I+jQ|", 0xFFCBD5E1, true),
 }
 
 enum class S21TraceKey(
@@ -104,12 +104,12 @@ enum class S21TraceKey(
     val colorHex: Long,
     val isRightAxis: Boolean,
 ) {
-    TRANSMISSION_LOSS("S21", "S21 (dB)", 0xFF38BDF8, false),
-    PHASE("φ", "Phase (°)", 0xFFA78BFA, true),
-    R("Rs", "Series Rs (Ω)", 0xFFFB923C, true),
-    X("Xs", "Series Xs (Ω)", 0xFFF472B6, true),
-    Z_MAG("|Z|", "Series |Z| (Ω)", 0xFF34D399, true),
-    RAW_MAG("Raw", "Raw |I+jQ|", 0xFF94A3B8, true),
+    TRANSMISSION_LOSS("S21", "S21 (dB)", 0xFFFF3232, false),
+    PHASE("φ", "Phase (°)", 0xFF19FF19, true),
+    R("Rs", "Series Rs (Ω)", 0xFFFFA500, true),
+    X("Xs", "Series Xs (Ω)", 0xFF6464FF, true),
+    Z_MAG("|Z|", "Series |Z| (Ω)", 0xFF64FAFA, true),
+    RAW_MAG("Raw", "Raw |I+jQ|", 0xFFCBD5E1, true),
 }
 
 enum class CableMeasureMode(val label: String) {
