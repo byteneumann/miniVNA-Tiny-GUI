@@ -72,6 +72,7 @@ import com.minivna.tiny.storage.VnaThemeMode
 import com.minivna.tiny.ui.components.NavQuickAccessButtons
 import com.minivna.tiny.ui.components.StorageLocationDialog
 import com.minivna.tiny.ui.format.RfFormatters
+import com.minivna.tiny.ui.screens.AntennaCheckScreen
 import com.minivna.tiny.ui.screens.CableScreen
 import com.minivna.tiny.ui.screens.CalibrationScreen
 import com.minivna.tiny.ui.screens.DeviceScreen
@@ -95,6 +96,7 @@ private val PRIMARY_TABS = listOf(
 )
 
 private val SECONDARY_TABS = listOf(
+    VnaTab.ANTENNA_CHECK,
     VnaTab.CABLE,
     VnaTab.RLC_ZIZL,
     VnaTab.GENERATOR,
@@ -413,6 +415,27 @@ private fun ActiveTabContent(
             onSelectPreset = viewModel::selectGeneratorPreset,
             onAddPreset = viewModel::addCurrentGeneratorPreset,
             onRemovePreset = viewModel::removeGeneratorPreset,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.ANTENNA_CHECK -> AntennaCheckScreen(
+            state = state,
+            isLandscape = isLandscape,
+            onSelectBand = viewModel::selectAntennaBand,
+            onUpdateParams = viewModel::updateAntennaParams,
+            onSingleSweep = viewModel::runAntennaCheckSweep,
+            onStartContinuous = viewModel::startContinuousAntennaCheck,
+            onStopSweep = viewModel::stopSweep,
+            onToggleCompare = viewModel::toggleAntennaCompare,
+            onToggleTrackMinSwr = viewModel::toggleAntennaTrackMinSwr,
+            onSelectSwrDisplayMode = viewModel::setAntennaSwrDisplayMode,
+            onToggleShowRl = viewModel::toggleAntennaShowRl,
+            onCycleSwrScale = viewModel::cycleAntennaSwrScale,
+            onCycleDbScale = viewModel::cycleS11DbScale,
+            onSelectMarker = viewModel::selectAntennaActiveMarker,
+            onMoveMarker = viewModel::moveAntennaMarker,
+            onAddMarker = viewModel::addAntennaMarker,
+            onRemoveMarker = viewModel::removeAntennaMarker,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -785,6 +808,10 @@ private fun buildContextualExports(
     )
     VnaTab.CALIBRATION -> listOf(
         "Export Calibration JSON" to viewModel::saveCalibrationJson,
+    )
+    VnaTab.ANTENNA_CHECK -> listOf(
+        "Save Antenna CSV" to viewModel::saveAntennaCsv,
+        "Save Touchstone (.s1p)" to viewModel::saveAntennaTouchstone,
     )
     else -> buildList {
         if (viewModel.exportS11CsvOrNull() != null) {

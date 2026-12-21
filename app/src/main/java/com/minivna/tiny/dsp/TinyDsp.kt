@@ -215,6 +215,26 @@ data class ResonancePoint(
     val isZeroCrossing: Boolean,
 )
 
+data class AntennaCheckAnalysis(
+    val startHz: Long,
+    val stopHz: Long,
+    val thresholdSwr: Double,
+    val minSwr: Double,
+    val minSwrFreqHz: Long,
+    val minSwrIndex: Int,
+    val worstSwr: Double,
+    val worstSwrFreqHz: Long,
+    val worstSwrIndex: Int,
+    val swr2LowHz: Double?,
+    val swr2HighHz: Double?,
+    val swr2BwHz: Double?,
+    val swr2ClampedLow: Boolean,
+    val swr2ClampedHigh: Boolean,
+    val bandCoveredFraction: Double,
+    val isFullBandOk: Boolean,
+    val hasAnyOk: Boolean,
+)
+
 /**
  * miniVNA Tiny DSP, calibration, and RF measurement analysis.
  */
@@ -1497,5 +1517,136 @@ object TinyDsp {
             compareBy<ResonancePoint> { it.swr }.thenByDescending { it.isZeroCrossing },
         )
         return best.copy(isZeroCrossing = hasCrossing)
+    }
+
+    /**
+     * Evaluates SWR across an antenna band sweep, locating min/worst SWR and the
+     * linearly interpolated bandwidth around [minSwrIndex] where `SWR <= thresholdSwr`.
+     */
+    fun analyzeAntennaCheck(
+        samples: List<S11Point>,
+        thresholdSwr: Double = 2.0,
+    ): AntennaCheckAnalysis? {
+        if (samples.isEmpty()) return null
+        val validThreshold = if (thresholdSwr.isFinite() && thresholdSwr >= 1.0) thresholdSwr else 2.0
+
+        var minIdx = -1
+        var minSwr = Double.POSITIVE_INFINITY
+        var worstIdx = -1
+        var worstSwr = Double.NEGATIVE_INFINITY
+        for (i in samples.indices) {
+            val s = samples[i].swr
+            if (!s.isFinite()) continue
+            if (s < minSwr) {
+                minSwr = s
+                minIdx = i
+            }
+            if (s > worstSwr) {
+                worstSwr = s
+                worstIdx = i
+            }
+        }
+        if (minIdx < 0 || worstIdx < 0) return null
+
+        val startHz = samples.first().frequencyHz
+        val stopHz = samples.last().frequencyHz
+        val hasAnyOk = minSwr <= validThreshold
+        val isFullBandOk = worstSwr <= validThreshold
+
+        var swr2LowHz: Double? = null
+        var swr2HighHz: Double? = null
+        var clampedLow = false
+        var clampedHigh = false
+        if (hasAnyOk) {
+            var foundLow = false
+            for (i in minIdx downTo 1) {
+                val a = samples[i]
+                val b = samples[i - 1]
+                if (!a.swr.isFinite() || !b.swr.isFinite()) {
+                    swr2LowHz = a.frequencyHz.toDouble()
+                    foundLow = true
+                    break
+                }
+                if (a.swr <= validThreshold && b.swr > validThreshold) {
+                    val t = (validThreshold - a.swr) / (b.swr - a.swr)
+                    swr2LowHz = a.frequencyHz + t * (b.frequencyHz - a.frequencyHz)
+                    foundLow = true
+                    break
+                }
+            }
+            if (!foundLow) {
+                swr2LowHz = startHz.toDouble()
+                clampedLow = true
+            }
+
+            var foundHigh = false
+            for (i in minIdx until samples.lastIndex) {
+                val a = samples[i]
+                val b = samples[i + 1]
+                if (!a.swr.isFinite() || !b.swr.isFinite()) {
+                    swr2HighHz = a.frequencyHz.toDouble()
+                    foundHigh = true
+                    break
+                }
+                if (a.swr <= validThreshold && b.swr > validThreshold) {
+                    val t = (validThreshold - a.swr) / (b.swr - a.swr)
+                    swr2HighHz = a.frequencyHz + t * (b.frequencyHz - a.frequencyHz)
+                    foundHigh = true
+                    break
+                }
+            }
+            if (!foundHigh) {
+                swr2HighHz = stopHz.toDouble()
+                clampedHigh = true
+            }
+        }
+
+        val swr2BwHz = if (swr2LowHz != null && swr2HighHz != null) {
+            (swr2HighHz - swr2LowHz).coerceAtLeast(0.0)
+        } else {
+            null
+        }
+
+        val totalSpan = (stopHz - startHz).toDouble()
+        val bandCoveredFraction = if (samples.size < 2 || totalSpan <= 0.0) {
+            if (hasAnyOk) 1.0 else 0.0
+        } else {
+            var okHz = 0.0
+            for (i in 0 until samples.lastIndex) {
+                val a = samples[i]
+                val b = samples[i + 1]
+                val df = (b.frequencyHz - a.frequencyHz).toDouble().coerceAtLeast(0.0)
+                if (df <= 0.0 || !a.swr.isFinite() || !b.swr.isFinite()) continue
+                val aOk = a.swr <= validThreshold
+                val bOk = b.swr <= validThreshold
+                okHz += when {
+                    aOk && bOk -> df
+                    aOk && !bOk -> df * ((validThreshold - a.swr) / (b.swr - a.swr)).coerceIn(0.0, 1.0)
+                    !aOk && bOk -> df * ((a.swr - validThreshold) / (a.swr - b.swr)).coerceIn(0.0, 1.0)
+                    else -> 0.0
+                }
+            }
+            (okHz / totalSpan).coerceIn(0.0, 1.0)
+        }
+
+        return AntennaCheckAnalysis(
+            startHz = startHz,
+            stopHz = stopHz,
+            thresholdSwr = validThreshold,
+            minSwr = minSwr,
+            minSwrFreqHz = samples[minIdx].frequencyHz,
+            minSwrIndex = minIdx,
+            worstSwr = worstSwr,
+            worstSwrFreqHz = samples[worstIdx].frequencyHz,
+            worstSwrIndex = worstIdx,
+            swr2LowHz = swr2LowHz,
+            swr2HighHz = swr2HighHz,
+            swr2BwHz = swr2BwHz,
+            swr2ClampedLow = clampedLow,
+            swr2ClampedHigh = clampedHigh,
+            bandCoveredFraction = bandCoveredFraction,
+            isFullBandOk = isFullBandOk,
+            hasAnyOk = hasAnyOk,
+        )
     }
 }

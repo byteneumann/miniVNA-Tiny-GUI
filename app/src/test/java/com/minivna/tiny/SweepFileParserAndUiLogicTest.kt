@@ -50,6 +50,7 @@ import com.minivna.tiny.ui.screens.formatS11SelectedSegments
 import com.minivna.tiny.ui.screens.formatS11SelectedValues
 import com.minivna.tiny.ui.theme.DarkVnaPalette
 import com.minivna.tiny.ui.theme.LightVnaPalette
+import com.minivna.tiny.viewmodel.AmateurBands
 import com.minivna.tiny.viewmodel.DbScaleMode
 import com.minivna.tiny.viewmodel.ImpedanceScaleMode
 import com.minivna.tiny.viewmodel.LandscapeSide
@@ -1282,6 +1283,61 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(2, refs.size)
         assertTrue(refs.all { it.frequenciesHz == listOf(13_900_000L, 14_200_000L, 14_500_000L) })
         assertTrue(refs.all { it.color == DarkVnaPalette.traceCompare.copy(alpha = 0.72f) })
+    }
+
+    @Test
+    fun `amateur bands and antenna check analyze min worst swr and swr 2 bandwidth`() {
+        assertEquals(14, AmateurBands.ALL.size)
+        assertEquals("2m", AmateurBands.findMatchingRange("144", "146.0")?.id)
+        assertEquals(setOf("40m", "20m", "15m", "10m"), AmateurBands.HF_CORE_BAND_IDS)
+        assertNull(AmateurBands.findMatchingRange("10", "11"))
+        assertNull(TinyDsp.analyzeAntennaCheck(emptyList()))
+
+        // Full-band OK (all SWR <= 2.0)
+        val okSamples = listOf(
+            makeS11Point(14_000_000L, 0.20, 0.0), // SWR 1.5
+            makeS11Point(14_175_000L, 0.05, 0.0), // SWR ~1.11 (min)
+            makeS11Point(14_350_000L, 0.25, 0.0), // SWR 1.67 (worst)
+        )
+        val okRes = TinyDsp.analyzeAntennaCheck(okSamples, 2.0)!!
+        assertTrue(okRes.isFullBandOk)
+        assertTrue(okRes.hasAnyOk)
+        assertTrue(okRes.swr2ClampedLow)
+        assertTrue(okRes.swr2ClampedHigh)
+        assertEquals(1, okRes.minSwrIndex)
+        assertEquals(2, okRes.worstSwrIndex)
+        assertEquals(350_000.0, okRes.swr2BwHz!!, 1e-3)
+        assertEquals(1.0, okRes.bandCoveredFraction, 1e-6)
+
+        // Exact linear interpolation across SWR=2.0 crossings:
+        // 144.0M: SWR 3.0, 145.0M: SWR 1.0, 146.0M: SWR 3.0 -> crossings at 144.5M and 145.5M (BW = 1.0M)
+        val dipSamples = listOf(
+            makeS11Point(144_000_000L, 0.50, 0.0), // SWR 3.0
+            makeS11Point(145_000_000L, 0.00, 0.0), // SWR 1.0
+            makeS11Point(146_000_000L, 0.50, 0.0), // SWR 3.0
+        )
+        val dipRes = TinyDsp.analyzeAntennaCheck(dipSamples, 2.0)!!
+        assertFalse(dipRes.isFullBandOk)
+        assertTrue(dipRes.hasAnyOk)
+        assertFalse(dipRes.swr2ClampedLow)
+        assertFalse(dipRes.swr2ClampedHigh)
+        assertEquals(144_500_000.0, dipRes.swr2LowHz!!, 1e-3)
+        assertEquals(145_500_000.0, dipRes.swr2HighHz!!, 1e-3)
+        assertEquals(1_000_000.0, dipRes.swr2BwHz!!, 1e-3)
+        assertEquals(0.5, dipRes.bandCoveredFraction, 1e-6)
+
+        // Unmatched band (all SWR > 2.0)
+        val highSamples = listOf(
+            makeS11Point(7_000_000L, 0.60, 0.0), // SWR 4.0
+            makeS11Point(7_200_000L, 0.50, 0.0), // SWR 3.0
+        )
+        val highRes = TinyDsp.analyzeAntennaCheck(highSamples, 2.0)!!
+        assertFalse(highRes.isFullBandOk)
+        assertFalse(highRes.hasAnyOk)
+        assertNull(highRes.swr2BwHz)
+        assertEquals(0, highRes.worstSwrIndex)
+        assertEquals(1, highRes.minSwrIndex)
+        assertEquals(0.0, highRes.bandCoveredFraction, 1e-6)
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {

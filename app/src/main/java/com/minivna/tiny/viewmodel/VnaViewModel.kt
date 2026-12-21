@@ -11,6 +11,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minivna.tiny.client.MiniVnaTinyClient
+import com.minivna.tiny.dsp.AntennaCheckAnalysis
 import com.minivna.tiny.dsp.CableAnalysisResult
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.ComponentResonanceAnalysis
@@ -75,6 +76,12 @@ enum class VnaTab(val shortTitle: String, val title: String) {
     CABLE("Cable", "Cable Length"),
     RLC_ZIZL("RLC", "RLC Analysis"),
     GENERATOR("Gen", "CW Generator"),
+    ANTENNA_CHECK("Ant", "Antenna Check"),
+}
+
+enum class AntennaSwrDisplayMode(val label: String) {
+    WORST("Worst"),
+    MARKER("Marker"),
 }
 
 enum class ConnectionKind {
@@ -146,6 +153,7 @@ data class VnaUiState(
     val sweepProgressLabel: String = "Idle",
     val isScanning: Boolean = false,
     val continuousMode: ScanMode? = null,
+    val continuousTarget: VnaTab? = null,
 
     // Calibration & DSP
     val dspConfig: DspConfig = DspConfig(),
@@ -238,6 +246,23 @@ data class VnaUiState(
     val genActiveFreqHz: Long? = null,
     val genPresetsMhz: List<Double> = DEFAULT_GEN_PRESETS,
 
+    // Antenna Check
+    val antennaBandId: String? = "2m",
+    val antennaStartMhz: String = "144",
+    val antennaStopMhz: String = "146",
+    val antennaSteps: String = "200",
+    val antennaOverscans: String = "1",
+    val antennaSweep: S11SweepResult? = null,
+    val antennaPreviousSweep: S11SweepResult? = null,
+    val antennaShowCompare: Boolean = false,
+    val antennaAnalysis: AntennaCheckAnalysis? = null,
+    val antennaSwrScaleMode: SwrScaleMode = SwrScaleMode.MAX_6,
+    val antennaSwrDisplayMode: AntennaSwrDisplayMode = AntennaSwrDisplayMode.WORST,
+    val antennaShowRl: Boolean = false,
+    val antennaMarkers: Map<Int, Int> = mapOf(1 to 0),
+    val antennaActiveMarkerId: Int = 1,
+    val antennaTrackMinSwr: Boolean = true,
+
     val statusMessage: String? = null,
 ) {
     val isZizlActive: Boolean
@@ -267,6 +292,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
     private var lastS21Raw: RawScanBlock? = null
     private var lastRlcRaw: RawScanBlock? = null
     private var lastCableRaw: RawScanBlock? = null
+    private var lastAntennaRaw: RawScanBlock? = null
     private var stashedNonSimRawCal: RawCalSet? = null
     private var simRawCal: RawCalSet = RawCalSet()
 
@@ -537,6 +563,24 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         saveTextExport(content, "miniVNA_S21", "csv", "text/csv", StorageMediaType.SWEEP_EXPORTS)
     }
 
+    fun saveAntennaCsv() {
+        val sweep = _uiState.value.antennaSweep
+        if (sweep == null) {
+            postLog("No antenna sweep data to export", isError = true)
+            return
+        }
+        saveTextExport(TinyDsp.exportS11Csv(sweep), "miniVNA_Ant", "csv", "text/csv", StorageMediaType.SWEEP_EXPORTS)
+    }
+
+    fun saveAntennaTouchstone() {
+        val sweep = _uiState.value.antennaSweep
+        if (sweep == null) {
+            postLog("No antenna sweep data to export", isError = true)
+            return
+        }
+        saveTextExport(TinyDsp.exportTouchstoneS1p(sweep), "miniVNA_Ant", "s1p", "application/octet-stream", StorageMediaType.SWEEP_EXPORTS)
+    }
+
     fun saveCalibrationJson() {
         val content = exportCalibrationJsonString()
         val prefix = CalibrationStorage.buildExportFilenamePrefix(_uiState.value.rawCal)
@@ -755,6 +799,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 thermalHistory = emptyList(),
                 isScanning = false,
                 continuousMode = null,
+                continuousTarget = null,
                 genActive = false,
                 genActiveFreqHz = null,
                 sweepProgressPct = 0f,
@@ -975,11 +1020,20 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
 
         val s11Resonances = s11Sweep?.let { TinyDsp.detectS11Resonances(it.samples) }
 
+        val antBase = lastAntennaRaw?.let { TinyDsp.computeS11Sweep(it, st.s11Cal, st.dspConfig) }
+        val antSweep = antBase?.let { applyZizlToSweep(it, st) }
+        val antAnalysis = antSweep?.let { TinyDsp.analyzeAntennaCheck(it.samples, 2.0) }
+
         _uiState.update {
             val nextS11Markers = if (s11Sweep != null) {
                 applyMinSwrTracking(it.s11Markers, it.s11ActiveMarkerId, s11Sweep.samples, it.s11TrackMinSwr)
             } else {
                 it.s11Markers
+            }
+            val nextAntMarkers = if (antSweep != null) {
+                applyMinSwrTracking(it.antennaMarkers, it.antennaActiveMarkerId, antSweep.samples, it.antennaTrackMinSwr)
+            } else {
+                it.antennaMarkers
             }
             it.copy(
                 s11Sweep = s11Sweep ?: it.s11Sweep,
@@ -996,6 +1050,9 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 zizlM1Deembedded = if (rlcProcessed != null) zDeembM1 else it.zizlM1Deembedded,
                 cableSweep = cableSweep ?: it.cableSweep,
                 cableResult = cableRes ?: it.cableResult,
+                antennaSweep = antSweep ?: it.antennaSweep,
+                antennaAnalysis = antAnalysis ?: it.antennaAnalysis,
+                antennaMarkers = nextAntMarkers,
             )
         }
     }
@@ -1317,6 +1374,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { cur ->
             cur.copy(
                 continuousMode = ScanMode.S11,
+                continuousTarget = VnaTab.S11,
                 s11PreviousSweep = cur.s11Sweep ?: cur.s11PreviousSweep,
             )
         }
@@ -1353,7 +1411,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                     delay(80L)
                 }
             } finally {
-                _uiState.update { it.copy(continuousMode = null, isScanning = false) }
+                _uiState.update { it.copy(continuousMode = null, continuousTarget = null, isScanning = false) }
             }
         }
     }
@@ -1364,6 +1422,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 continuousMode = null,
+                continuousTarget = null,
                 isScanning = false,
                 sweepProgressPct = 0f,
                 sweepProgressLabel = "Stopped",
@@ -1496,6 +1555,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { cur ->
             cur.copy(
                 continuousMode = ScanMode.S21,
+                continuousTarget = VnaTab.S21,
                 s21PreviousSweep = cur.s21Sweep ?: cur.s21PreviousSweep,
             )
         }
@@ -1525,7 +1585,212 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                     delay(80L)
                 }
             } finally {
-                _uiState.update { it.copy(continuousMode = null, isScanning = false) }
+                _uiState.update { it.copy(continuousMode = null, continuousTarget = null, isScanning = false) }
+            }
+        }
+    }
+
+    // --- Antenna Check Controls ---
+
+    fun selectAntennaBand(band: AmateurBandDef) {
+        _uiState.update {
+            it.copy(
+                antennaBandId = band.id,
+                antennaStartMhz = band.startMhzText,
+                antennaStopMhz = band.stopMhzText,
+            )
+        }
+    }
+
+    fun updateAntennaParams(
+        startMhz: String? = null,
+        stopMhz: String? = null,
+        steps: String? = null,
+        overscans: String? = null,
+    ) {
+        _uiState.update { cur ->
+            val nextStart = startMhz ?: cur.antennaStartMhz
+            val nextStop = stopMhz ?: cur.antennaStopMhz
+            val matched = AmateurBands.findMatchingRange(nextStart, nextStop)
+            cur.copy(
+                antennaBandId = matched?.id,
+                antennaStartMhz = nextStart,
+                antennaStopMhz = nextStop,
+                antennaSteps = steps ?: cur.antennaSteps,
+                antennaOverscans = overscans ?: cur.antennaOverscans,
+            )
+        }
+    }
+
+    fun setAntennaSwrDisplayMode(mode: AntennaSwrDisplayMode) {
+        _uiState.update { it.copy(antennaSwrDisplayMode = mode) }
+    }
+
+    fun toggleAntennaShowRl() {
+        _uiState.update { it.copy(antennaShowRl = !it.antennaShowRl) }
+    }
+
+    fun cycleAntennaSwrScale() {
+        _uiState.update { it.copy(antennaSwrScaleMode = it.antennaSwrScaleMode.next()) }
+    }
+
+    fun toggleAntennaCompare() {
+        _uiState.update { st ->
+            if (st.antennaShowCompare) {
+                st.copy(antennaShowCompare = false)
+            } else {
+                val prev = st.antennaPreviousSweep ?: st.antennaSweep
+                if (prev != null) st.copy(antennaPreviousSweep = prev, antennaShowCompare = true)
+                else st
+            }
+        }
+    }
+
+    fun toggleAntennaTrackMinSwr() {
+        _uiState.update { st ->
+            val next = !st.antennaTrackMinSwr
+            val samples = st.antennaSweep?.samples.orEmpty()
+            val updatedMarkers = if (next && samples.isNotEmpty()) {
+                applyMinSwrTracking(st.antennaMarkers, st.antennaActiveMarkerId, samples, true)
+            } else {
+                st.antennaMarkers
+            }
+            st.copy(antennaTrackMinSwr = next, antennaMarkers = updatedMarkers)
+        }
+    }
+
+    fun selectAntennaActiveMarker(markerId: Int) {
+        _uiState.update { st ->
+            val id = markerId.coerceIn(1, 4)
+            if (id in st.antennaMarkers) {
+                st.copy(antennaActiveMarkerId = id)
+            } else {
+                val maxIdx = ((st.antennaSweep?.samples?.size ?: 1) - 1).coerceAtLeast(0)
+                st.copy(
+                    antennaMarkers = st.antennaMarkers + (id to maxIdx / 2),
+                    antennaActiveMarkerId = id,
+                )
+            }
+        }
+    }
+
+    fun moveAntennaMarker(markerId: Int, index: Int) {
+        _uiState.update { st ->
+            val maxIdx = ((st.antennaSweep?.samples?.size ?: 1) - 1).coerceAtLeast(0)
+            val clamped = index.coerceIn(0, maxIdx)
+            val id = markerId.coerceIn(1, 4)
+            st.copy(
+                antennaMarkers = st.antennaMarkers + (id to clamped),
+                antennaActiveMarkerId = id,
+            )
+        }
+    }
+
+    fun addAntennaMarker() {
+        _uiState.update { st ->
+            val count = st.antennaSweep?.samples?.size ?: 0
+            val entry = nextMarkerEntry(st.antennaMarkers, count) ?: return@update st
+            st.copy(
+                antennaMarkers = st.antennaMarkers + entry,
+                antennaActiveMarkerId = entry.first,
+            )
+        }
+    }
+
+    fun removeAntennaMarker(markerId: Int) {
+        _uiState.update { st ->
+            if (st.antennaMarkers.size <= 1) return@update st
+            val remaining = st.antennaMarkers - markerId
+            val nextActive = if (st.antennaActiveMarkerId == markerId) {
+                remaining.keys.minOrNull() ?: 1
+            } else {
+                st.antennaActiveMarkerId
+            }
+            st.copy(antennaMarkers = remaining, antennaActiveMarkerId = nextActive)
+        }
+    }
+
+    fun runAntennaCheckSweep() {
+        val c = requireConnectedClient() ?: return
+        activeSweepJob?.cancel()
+        activeSweepJob = viewModelScope.launch {
+            val st = _uiState.value
+            val raw = executeSingleScan(
+                c = c,
+                mode = ScanMode.S11,
+                startMhzStr = st.antennaStartMhz,
+                stopMhzStr = st.antennaStopMhz,
+                stepsStr = st.antennaSteps,
+                overscansStr = st.antennaOverscans,
+            ) ?: return@launch
+            lastAntennaRaw = raw
+            val curState = _uiState.value
+            val baseSweep = TinyDsp.computeS11Sweep(raw, curState.s11Cal, curState.dspConfig)
+            val sweep = applyZizlToSweep(baseSweep, curState)
+            val analysis = TinyDsp.analyzeAntennaCheck(sweep.samples, 2.0)
+            _uiState.update { cur ->
+                val markers = applyMinSwrTracking(
+                    cur.antennaMarkers,
+                    cur.antennaActiveMarkerId,
+                    sweep.samples,
+                    cur.antennaTrackMinSwr,
+                )
+                cur.copy(
+                    antennaPreviousSweep = cur.antennaSweep ?: cur.antennaPreviousSweep,
+                    antennaSweep = sweep,
+                    antennaAnalysis = analysis,
+                    antennaMarkers = markers,
+                )
+            }
+        }
+    }
+
+    fun startContinuousAntennaCheck() {
+        val c = requireConnectedClient() ?: return
+        if (_uiState.value.continuousMode != null) return
+        activeSweepJob?.cancel()
+        _uiState.update { cur ->
+            cur.copy(
+                continuousMode = ScanMode.S11,
+                continuousTarget = VnaTab.ANTENNA_CHECK,
+                antennaPreviousSweep = cur.antennaSweep ?: cur.antennaPreviousSweep,
+            )
+        }
+        activeSweepJob = viewModelScope.launch {
+            try {
+                while (isActive && _uiState.value.continuousTarget == VnaTab.ANTENNA_CHECK && transport?.isConnected == true) {
+                    val st = _uiState.value
+                    val raw = executeSingleScan(
+                        c = c,
+                        mode = ScanMode.S11,
+                        startMhzStr = st.antennaStartMhz,
+                        stopMhzStr = st.antennaStopMhz,
+                        stepsStr = st.antennaSteps,
+                        overscansStr = st.antennaOverscans,
+                    ) ?: break
+                    lastAntennaRaw = raw
+                    val curState = _uiState.value
+                    val baseSweep = TinyDsp.computeS11Sweep(raw, curState.s11Cal, curState.dspConfig)
+                    val sweep = applyZizlToSweep(baseSweep, curState)
+                    val analysis = TinyDsp.analyzeAntennaCheck(sweep.samples, 2.0)
+                    _uiState.update { cur ->
+                        val markers = applyMinSwrTracking(
+                            cur.antennaMarkers,
+                            cur.antennaActiveMarkerId,
+                            sweep.samples,
+                            cur.antennaTrackMinSwr,
+                        )
+                        cur.copy(
+                            antennaPreviousSweep = cur.antennaPreviousSweep ?: cur.antennaSweep,
+                            antennaSweep = sweep,
+                            antennaAnalysis = analysis,
+                            antennaMarkers = markers,
+                        )
+                    }
+                    delay(80L)
+                }
+            } finally {
+                _uiState.update { it.copy(continuousMode = null, continuousTarget = null, isScanning = false) }
             }
         }
     }
