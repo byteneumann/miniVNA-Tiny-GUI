@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -45,6 +46,7 @@ import com.minivna.tiny.protocol.TinyProtocol
 import com.minivna.tiny.storage.DEFAULT_GEN_PRESETS
 import com.minivna.tiny.storage.findHamBandPreset
 import com.minivna.tiny.ui.components.VnaSectionCard
+import com.minivna.tiny.ui.components.rememberSelectAllTextFieldState
 import com.minivna.tiny.ui.theme.VnaButtonShape
 import com.minivna.tiny.ui.theme.VnaTheme
 import com.minivna.tiny.viewmodel.VnaUiState
@@ -109,9 +111,14 @@ fun GeneratorScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                OutlinedTextField(
+                val freqBinding = rememberSelectAllTextFieldState(
                     value = state.genFreqMhz,
                     onValueChange = onFreqTextChange,
+                    selectAllOnFocus = true,
+                )
+                OutlinedTextField(
+                    value = freqBinding.textFieldValue,
+                    onValueChange = freqBinding.onTextFieldValueChange,
                     label = { Text("Frequency (MHz)", fontSize = 12.sp) },
                     singleLine = true,
                     textStyle = TextStyle(
@@ -155,7 +162,9 @@ fun GeneratorScreen(
                             if (state.genActive) onTuneOn()
                         },
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { freqBinding.onFocusChanged(it.isFocused) },
                 )
 
                 Button(

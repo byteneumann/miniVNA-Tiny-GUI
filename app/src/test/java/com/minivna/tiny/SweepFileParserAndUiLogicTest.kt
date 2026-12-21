@@ -31,6 +31,10 @@ import com.minivna.tiny.ui.charts.BadgeRect
 import com.minivna.tiny.ui.charts.ChartMath
 import com.minivna.tiny.ui.charts.HorizontalPillInput
 import com.minivna.tiny.ui.components.BadgeTone
+import com.minivna.tiny.ui.components.SelectAllFieldState
+import com.minivna.tiny.ui.components.onSelectAllFocusChanged
+import com.minivna.tiny.ui.components.onSelectAllValueChange
+import com.minivna.tiny.ui.components.syncExternalText
 import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.screens.GEN_MINUS_STEPS
 import com.minivna.tiny.ui.screens.GEN_NUDGE_ROWS
@@ -1129,6 +1133,50 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(0xFFCBD5E1, S11TraceKey.RAW_MAG.colorHex)
         assertEquals(0xFFFF3232, S21TraceKey.TRANSMISSION_LOSS.colorHex)
         assertEquals(0xFF19FF19, S21TraceKey.PHASE.colorHex)
+    }
+
+    @Test
+    fun `select all on focus guards initial tap collapse and allows replacement typing`() {
+        val initial = SelectAllFieldState("145.500")
+        val focused = onSelectAllFocusChanged(initial, isFocused = true, selectAllOnFocus = true)
+        assertEquals(0, focused.selectionStart)
+        assertEquals(7, focused.selectionEnd)
+        assertTrue(focused.pendingSelectAll)
+
+        // Immediate tap-collapse with unchanged text preserves full selection and clears pending flag
+        val tapCollapse = onSelectAllValueChange(focused, "145.500", 3, 3)
+        assertEquals(0, tapCollapse.selectionStart)
+        assertEquals(7, tapCollapse.selectionEnd)
+        assertFalse(tapCollapse.pendingSelectAll)
+
+        // Subsequent tap moves cursor normally
+        val secondTap = onSelectAllValueChange(tapCollapse, "145.500", 2, 2)
+        assertEquals(2, secondTap.selectionStart)
+        assertEquals(2, secondTap.selectionEnd)
+
+        // Typing replaces text cleanly and clears pending flag
+        val typed = onSelectAllValueChange(focused, "7", 1, 1)
+        assertEquals("7", typed.text)
+        assertEquals(1, typed.selectionStart)
+        assertEquals(1, typed.selectionEnd)
+        assertFalse(typed.pendingSelectAll)
+
+        // External preset update resets text with cursor at end
+        val synced = syncExternalText(typed, "14.150")
+        assertEquals("14.150", synced.text)
+        assertEquals(6, synced.selectionStart)
+        assertEquals(6, synced.selectionEnd)
+        assertFalse(synced.pendingSelectAll)
+
+        // Same external text keeps current selection intact
+        val unchanged = syncExternalText(focused, "145.500")
+        assertEquals(focused, unchanged)
+
+        // Disabled selectAllOnFocus leaves selection unchanged
+        val noSelect = onSelectAllFocusChanged(SelectAllFieldState("14.150", 2, 2), true, false)
+        assertEquals(2, noSelect.selectionStart)
+        assertEquals(2, noSelect.selectionEnd)
+        assertFalse(noSelect.pendingSelectAll)
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {

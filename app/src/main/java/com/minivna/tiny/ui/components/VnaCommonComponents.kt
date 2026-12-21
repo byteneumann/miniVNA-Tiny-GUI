@@ -51,9 +51,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,12 +68,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.TextUnit
@@ -168,6 +173,131 @@ fun VnaSectionCard(
     }
 }
 
+internal data class SelectAllFieldState(
+    val text: String,
+    val selectionStart: Int = text.length,
+    val selectionEnd: Int = text.length,
+    val pendingSelectAll: Boolean = false,
+)
+
+internal fun onSelectAllFocusChanged(
+    current: SelectAllFieldState,
+    isFocused: Boolean,
+    selectAllOnFocus: Boolean,
+): SelectAllFieldState {
+    return if (isFocused && selectAllOnFocus) {
+        current.copy(
+            selectionStart = 0,
+            selectionEnd = current.text.length,
+            pendingSelectAll = true,
+        )
+    } else {
+        current.copy(pendingSelectAll = false)
+    }
+}
+
+internal fun onSelectAllValueChange(
+    current: SelectAllFieldState,
+    newText: String,
+    newSelectionStart: Int,
+    newSelectionEnd: Int,
+): SelectAllFieldState {
+    if (current.pendingSelectAll && newText == current.text) {
+        return current.copy(
+            selectionStart = 0,
+            selectionEnd = newText.length,
+            pendingSelectAll = false,
+        )
+    }
+    return SelectAllFieldState(
+        text = newText,
+        selectionStart = newSelectionStart.coerceIn(0, newText.length),
+        selectionEnd = newSelectionEnd.coerceIn(0, newText.length),
+        pendingSelectAll = false,
+    )
+}
+
+internal fun syncExternalText(
+    current: SelectAllFieldState,
+    externalText: String,
+): SelectAllFieldState {
+    if (current.text == externalText) return current
+    return SelectAllFieldState(
+        text = externalText,
+        selectionStart = externalText.length,
+        selectionEnd = externalText.length,
+        pendingSelectAll = false,
+    )
+}
+
+internal class SelectAllTextFieldBinding(
+    val textFieldValue: TextFieldValue,
+    val onTextFieldValueChange: (TextFieldValue) -> Unit,
+    val onFocusChanged: (Boolean) -> Unit,
+    val isFocused: Boolean,
+)
+
+@Composable
+internal fun rememberSelectAllTextFieldState(
+    value: String,
+    onValueChange: (String) -> Unit,
+    selectAllOnFocus: Boolean = true,
+): SelectAllTextFieldBinding {
+    var fieldState by remember {
+        mutableStateOf(
+            SelectAllFieldState(
+                text = value,
+                selectionStart = value.length,
+                selectionEnd = value.length,
+                pendingSelectAll = false,
+            ),
+        )
+    }
+    var focused by remember { mutableStateOf(false) }
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+
+    val synced = syncExternalText(fieldState, value)
+    if (synced != fieldState) {
+        fieldState = synced
+    }
+
+    LaunchedEffect(focused, selectAllOnFocus) {
+        if (focused && selectAllOnFocus) {
+            delay(180L)
+            if (fieldState.pendingSelectAll) {
+                fieldState = fieldState.copy(pendingSelectAll = false)
+            }
+        }
+    }
+
+    return SelectAllTextFieldBinding(
+        textFieldValue = TextFieldValue(
+            text = fieldState.text,
+            selection = TextRange(fieldState.selectionStart, fieldState.selectionEnd),
+        ),
+        onTextFieldValueChange = { incoming ->
+            val next = onSelectAllValueChange(
+                current = fieldState,
+                newText = incoming.text,
+                newSelectionStart = incoming.selection.start,
+                newSelectionEnd = incoming.selection.end,
+            )
+            val textChanged = next.text != fieldState.text
+            fieldState = next
+            if (textChanged) {
+                latestOnValueChange(next.text)
+            }
+        },
+        onFocusChanged = { isNowFocused ->
+            if (isNowFocused != focused) {
+                focused = isNowFocused
+                fieldState = onSelectAllFocusChanged(fieldState, isNowFocused, selectAllOnFocus)
+            }
+        },
+        isFocused = focused,
+    )
+}
+
 @Composable
 fun CompactNumericField(
     label: String,
@@ -175,9 +305,14 @@ fun CompactNumericField(
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     decimal: Boolean = true,
+    selectAllOnFocus: Boolean = true,
 ) {
     val colors = VnaTheme.colors
-    var focused by remember { mutableStateOf(false) }
+    val binding = rememberSelectAllTextFieldState(
+        value = value,
+        onValueChange = onValueChange,
+        selectAllOnFocus = selectAllOnFocus,
+    )
 
     Column(
         modifier = modifier.widthIn(min = 56.dp),
@@ -187,7 +322,7 @@ fun CompactNumericField(
             text = label,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
-            color = if (focused) colors.primaryAccent else colors.textMuted,
+            color = if (binding.isFocused) colors.primaryAccent else colors.textMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -195,8 +330,8 @@ fun CompactNumericField(
             color = colors.background,
             shape = RoundedCornerShape(7.dp),
             border = BorderStroke(
-                width = if (focused) 1.5.dp else 1.dp,
-                color = if (focused) colors.primaryAccent else colors.surfaceBorder,
+                width = if (binding.isFocused) 1.5.dp else 1.dp,
+                color = if (binding.isFocused) colors.primaryAccent else colors.surfaceBorder,
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,8 +344,8 @@ fun CompactNumericField(
                     .padding(horizontal = 9.dp),
             ) {
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = binding.textFieldValue,
+                    onValueChange = binding.onTextFieldValueChange,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number,
@@ -223,7 +358,7 @@ fun CompactNumericField(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onFocusChanged { focused = it.isFocused },
+                        .onFocusChanged { binding.onFocusChanged(it.isFocused) },
                 )
             }
         }
