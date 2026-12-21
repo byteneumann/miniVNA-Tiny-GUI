@@ -60,6 +60,8 @@ import com.minivna.tiny.viewmodel.ThermalStability
 import com.minivna.tiny.viewmodel.ThermalState
 import com.minivna.tiny.viewmodel.ThermalStatus
 import com.minivna.tiny.viewmodel.VnaUiState
+import com.minivna.tiny.viewmodel.applyMinSwrTracking
+import com.minivna.tiny.viewmodel.findMinSwrIndex
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1177,6 +1179,49 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(2, noSelect.selectionStart)
         assertEquals(2, noSelect.selectionEnd)
         assertFalse(noSelect.pendingSelectAll)
+    }
+
+    @Test
+    fun `min swr tracking finds lowest finite swr and follows active marker`() {
+        assertNull(findMinSwrIndex(emptyList()))
+
+        val nonFinite = listOf(makeS11Point(10_000_000L, 1.0, 0.0).copy(swr = Double.NaN))
+        assertNull(findMinSwrIndex(nonFinite))
+
+        val samples = listOf(
+            makeS11Point(14_000_000L, 0.50, 0.0), // SWR 3.0
+            makeS11Point(14_100_000L, 0.25, 0.0), // SWR 1.67
+            makeS11Point(14_200_000L, 0.05, 0.0), // SWR 1.11 (min)
+            makeS11Point(14_300_000L, 0.40, 0.0), // SWR 2.33
+        )
+        assertEquals(2, findMinSwrIndex(samples))
+
+        // Tracking off preserves clamped markers
+        assertEquals(
+            mapOf(1 to 0, 2 to 3),
+            applyMinSwrTracking(mapOf(1 to 0, 2 to 99), activeMarkerId = 2, samples = samples, trackMinSwr = false),
+        )
+
+        // Tracking on moves M1 when M1 is active
+        assertEquals(
+            mapOf(1 to 2, 2 to 3),
+            applyMinSwrTracking(mapOf(1 to 0, 2 to 3), activeMarkerId = 1, samples = samples, trackMinSwr = true),
+        )
+
+        // Tracking on moves M2 when M2 is active, leaving M1 untouched
+        assertEquals(
+            mapOf(1 to 0, 2 to 2),
+            applyMinSwrTracking(mapOf(1 to 0, 2 to 3), activeMarkerId = 2, samples = samples, trackMinSwr = true),
+        )
+
+        // Fallback to smallest existing marker key if active id missing
+        assertEquals(
+            mapOf(2 to 2),
+            applyMinSwrTracking(mapOf(2 to 0), activeMarkerId = 1, samples = samples, trackMinSwr = true),
+        )
+
+        // Empty sample list resets to safe default
+        assertEquals(mapOf(1 to 0), applyMinSwrTracking(mapOf(1 to 5), 1, emptyList(), true))
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {

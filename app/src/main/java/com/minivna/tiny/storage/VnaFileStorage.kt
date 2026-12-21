@@ -218,6 +218,13 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_SHOW_RESONANCES, enabled).apply()
     }
 
+    fun loadS11TrackMinSwr(): Boolean? =
+        if (prefs.contains(KEY_S11_TRACK_MIN_SWR)) prefs.getBoolean(KEY_S11_TRACK_MIN_SWR, false) else null
+
+    fun saveS11TrackMinSwr(track: Boolean) {
+        prefs.edit().putBoolean(KEY_S11_TRACK_MIN_SWR, track).apply()
+    }
+
     fun loadCableModeName(): String? = prefs.getString(KEY_CABLE_MODE, null)
 
     fun saveCableModeName(name: String) {
@@ -252,6 +259,7 @@ class AppPreferences(context: Context) {
         private const val KEY_S11_OHM_SCALE = "s11_ohm_scale"
         private const val KEY_S21_OHM_SCALE = "s21_ohm_scale"
         private const val KEY_SHOW_RESONANCES = "show_resonances"
+        private const val KEY_S11_TRACK_MIN_SWR = "s11_track_min_swr"
         private const val KEY_CABLE_MODE = "cable_mode"
         private const val KEY_CABLE_VF = "cable_vf"
 

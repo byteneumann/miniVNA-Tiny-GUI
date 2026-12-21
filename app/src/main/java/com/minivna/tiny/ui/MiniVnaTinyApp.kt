@@ -324,7 +324,7 @@ private fun ActiveTabContent(
             onSingleSweep = viewModel::runS11Sweep,
             onStartContinuous = viewModel::startContinuousS11,
             onStopSweep = viewModel::stopSweep,
-            onFindMinSwr = viewModel::findS11MinSwr,
+            onToggleTrackMinSwr = viewModel::toggleS11TrackMinSwr,
             onSelectViewMode = { mode -> viewModel.setS11ViewMode(isLandscape, mode) },
             onSelectMarker = viewModel::selectS11ActiveMarker,
             onMoveMarker = viewModel::moveS11Marker,

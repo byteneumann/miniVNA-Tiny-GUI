@@ -842,6 +842,7 @@ fun MultiMarkerBar(
     extraActionLabel: String? = null,
     onExtraAction: (() -> Unit)? = null,
     extraActionEnabled: Boolean = true,
+    extraActionActive: Boolean = false,
     statusBadgeText: String? = null,
     statusBadgeTone: BadgeTone = BadgeTone.OFF,
 ) {
@@ -977,10 +978,24 @@ fun MultiMarkerBar(
                         }
 
                         if (extraActionLabel != null && onExtraAction != null) {
+                            val pillBg = when {
+                                !extraActionEnabled -> colors.surfaceVariant.copy(alpha = 0.4f)
+                                extraActionActive -> colors.primaryAccent
+                                else -> colors.surfaceVariant
+                            }
+                            val pillBorder = when {
+                                extraActionActive && extraActionEnabled -> colors.primaryAccent
+                                else -> colors.surfaceBorder
+                            }
+                            val pillTextColor = when {
+                                !extraActionEnabled -> colors.textSubtle
+                                extraActionActive -> colors.onPrimaryAccent
+                                else -> colors.textPrimary
+                            }
                             Surface(
-                                color = if (extraActionEnabled) colors.surfaceVariant else colors.surfaceVariant.copy(alpha = 0.4f),
+                                color = pillBg,
                                 shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, colors.surfaceBorder),
+                                border = BorderStroke(1.dp, pillBorder),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable(enabled = extraActionEnabled) { onExtraAction() },
@@ -988,8 +1003,8 @@ fun MultiMarkerBar(
                                 Text(
                                     text = extraActionLabel,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (extraActionEnabled) colors.textPrimary else colors.textSubtle,
+                                    fontWeight = if (extraActionActive) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = pillTextColor,
                                     maxLines = 1,
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),

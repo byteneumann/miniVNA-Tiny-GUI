@@ -179,6 +179,7 @@ data class VnaUiState(
     val s11OhmScaleMode: ImpedanceScaleMode = ImpedanceScaleMode.AUTO,
     val s11Markers: Map<Int, Int> = mapOf(1 to 0),
     val s11ActiveMarkerId: Int = 1,
+    val s11TrackMinSwr: Boolean = false,
 
     // S21 (HF 1–40 MHz default)
     val s21StartMhz: String = "1",
@@ -288,6 +289,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { ImpedanceScaleMode.valueOf(name) }.getOrNull()
         }
         val savedResonances = appPrefs.loadShowResonanceMarkers()
+        val savedS11TrackMinSwr = appPrefs.loadS11TrackMinSwr()
         val savedCableMode = appPrefs.loadCableModeName()?.let { name ->
             runCatching { CableMeasureMode.valueOf(name) }.getOrNull()
         }
@@ -305,6 +307,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 s11OhmScaleMode = savedS11OhmScale ?: it.s11OhmScaleMode,
                 s21OhmScaleMode = savedS21OhmScale ?: it.s21OhmScaleMode,
                 showResonanceMarkers = savedResonances ?: it.showResonanceMarkers,
+                s11TrackMinSwr = savedS11TrackMinSwr ?: it.s11TrackMinSwr,
                 cableMode = savedCableMode ?: it.cableMode,
                 cableVf = savedCableVf ?: it.cableVf,
             )
@@ -969,9 +972,15 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         val s11Resonances = s11Sweep?.let { TinyDsp.detectS11Resonances(it.samples) }
 
         _uiState.update {
+            val nextS11Markers = if (s11Sweep != null) {
+                applyMinSwrTracking(it.s11Markers, it.s11ActiveMarkerId, s11Sweep.samples, it.s11TrackMinSwr)
+            } else {
+                it.s11Markers
+            }
             it.copy(
                 s11Sweep = s11Sweep ?: it.s11Sweep,
                 s11Resonances = s11Resonances ?: it.s11Resonances,
+                s11Markers = nextS11Markers,
                 zizlS11M1Measured = if (s11Base != null) zS11MeasM1 else it.zizlS11M1Measured,
                 zizlS11M1Deembedded = if (s11Sweep != null) zS11DeembM1 else it.zizlS11M1Deembedded,
                 s21Sweep = s21Sweep ?: it.s21Sweep,
@@ -1234,18 +1243,19 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun findS11MinSwr() {
-        val samples = _uiState.value.s11Sweep?.samples ?: return
-        if (samples.isEmpty()) return
-        var best = 0
-        for (i in 1 until samples.size) {
-            if (samples[i].swr < samples[best].swr) best = i
-        }
+    fun toggleS11TrackMinSwr() {
+        val next = !_uiState.value.s11TrackMinSwr
+        appPrefs.saveS11TrackMinSwr(next)
         _uiState.update { st ->
-            val targetId = if (st.s11ActiveMarkerId in st.s11Markers) st.s11ActiveMarkerId else 1
+            val samples = st.s11Sweep?.samples.orEmpty()
+            val updatedMarkers = if (next && samples.isNotEmpty()) {
+                applyMinSwrTracking(st.s11Markers, st.s11ActiveMarkerId, samples, true)
+            } else {
+                st.s11Markers
+            }
             st.copy(
-                s11Markers = st.s11Markers + (targetId to best),
-                s11ActiveMarkerId = targetId,
+                s11TrackMinSwr = next,
+                s11Markers = updatedMarkers,
             )
         }
     }
@@ -1264,13 +1274,20 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 overscansStr = st.s11Overscans,
             ) ?: return@launch
             lastS11Raw = raw
-            val sweep = TinyDsp.computeS11Sweep(raw, _uiState.value.s11Cal, _uiState.value.dspConfig)
+            val curState = _uiState.value
+            val baseSweep = TinyDsp.computeS11Sweep(raw, curState.s11Cal, curState.dspConfig)
+            val sweep = applyZizlToSweep(baseSweep, curState)
             val resonances = TinyDsp.detectS11Resonances(sweep.samples)
             _uiState.update { cur ->
+                val markers = applyMinSwrTracking(cur.s11Markers, cur.s11ActiveMarkerId, sweep.samples, cur.s11TrackMinSwr)
+                val activeIdx = (markers[cur.s11ActiveMarkerId] ?: markers.values.firstOrNull())
+                    ?.takeIf { it in sweep.samples.indices }
                 cur.copy(
                     s11Sweep = sweep,
                     s11Resonances = resonances,
-                    s11Markers = clampMarkers(cur.s11Markers, sweep.samples.size),
+                    s11Markers = markers,
+                    zizlS11M1Measured = activeIdx?.let { baseSweep.samples[it].let { p -> Complex(p.r, p.x) } },
+                    zizlS11M1Deembedded = activeIdx?.let { sweep.samples[it].let { p -> Complex(p.r, p.x) } },
                 )
             }
         }
@@ -1294,13 +1311,20 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                         overscansStr = st.s11Overscans,
                     ) ?: break
                     lastS11Raw = raw
-                    val sweep = TinyDsp.computeS11Sweep(raw, _uiState.value.s11Cal, _uiState.value.dspConfig)
+                    val curState = _uiState.value
+                    val baseSweep = TinyDsp.computeS11Sweep(raw, curState.s11Cal, curState.dspConfig)
+                    val sweep = applyZizlToSweep(baseSweep, curState)
                     val resonances = TinyDsp.detectS11Resonances(sweep.samples)
                     _uiState.update { cur ->
+                        val markers = applyMinSwrTracking(cur.s11Markers, cur.s11ActiveMarkerId, sweep.samples, cur.s11TrackMinSwr)
+                        val activeIdx = (markers[cur.s11ActiveMarkerId] ?: markers.values.firstOrNull())
+                            ?.takeIf { it in sweep.samples.indices }
                         cur.copy(
                             s11Sweep = sweep,
                             s11Resonances = resonances,
-                            s11Markers = clampMarkers(cur.s11Markers, sweep.samples.size),
+                            s11Markers = markers,
+                            zizlS11M1Measured = activeIdx?.let { baseSweep.samples[it].let { p -> Complex(p.r, p.x) } },
+                            zizlS11M1Deembedded = activeIdx?.let { sweep.samples[it].let { p -> Complex(p.r, p.x) } },
                         )
                     }
                     delay(80L)
@@ -2062,15 +2086,21 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                             TinyDsp.detectS11Resonances(sweep.samples)
                         }
                         val mid = (sweep.samples.size / 2).coerceAtLeast(0)
-                        _uiState.update {
-                            it.copy(
+                        _uiState.update { cur ->
+                            val markers = applyMinSwrTracking(
+                                markers = mapOf(1 to mid),
+                                activeMarkerId = 1,
+                                samples = sweep.samples,
+                                trackMinSwr = cur.s11TrackMinSwr,
+                            )
+                            cur.copy(
                                 activeTab = VnaTab.S11,
                                 s11Sweep = sweep,
                                 s11Resonances = resonances,
                                 s11StartMhz = formatSweepMhzParam(sweep.startHz),
                                 s11StopMhz = formatSweepMhzParam(sweep.stopHz),
                                 s11Steps = sweep.samples.size.toString(),
-                                s11Markers = mapOf(1 to mid),
+                                s11Markers = markers,
                                 s11ActiveMarkerId = 1,
                             )
                         }

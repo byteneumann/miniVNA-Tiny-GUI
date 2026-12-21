@@ -1,5 +1,6 @@
 package com.minivna.tiny.viewmodel
 
+import com.minivna.tiny.dsp.S11Point
 import kotlin.math.abs
 
 enum class PlotViewMode(val label: String) {
@@ -126,4 +127,40 @@ fun findBestNewMarkerIndex(existingIndices: Collection<Int>, sampleCount: Int): 
         }
     }
     return bestIdx
+}
+
+/**
+ * Returns the index of the lowest finite SWR sample, or `null` when [samples] has no finite SWR.
+ */
+fun findMinSwrIndex(samples: List<S11Point>): Int? {
+    var bestIdx: Int? = null
+    var bestSwr = Double.POSITIVE_INFINITY
+    for (i in samples.indices) {
+        val swr = samples[i].swr
+        if (swr.isFinite() && swr < bestSwr) {
+            bestSwr = swr
+            bestIdx = i
+        }
+    }
+    return bestIdx
+}
+
+/**
+ * Clamps all markers into `0..samples.lastIndex`, and when [trackMinSwr] is `true`,
+ * moves [activeMarkerId] (falling back to the smallest existing key or `1`) to the minimum SWR sample.
+ */
+fun applyMinSwrTracking(
+    markers: Map<Int, Int>,
+    activeMarkerId: Int,
+    samples: List<S11Point>,
+    trackMinSwr: Boolean,
+): Map<Int, Int> {
+    if (samples.isEmpty()) return mapOf(1 to 0)
+    val last = samples.lastIndex
+    val clamped = markers.mapValues { (_, idx) -> idx.coerceIn(0, last) }
+        .ifEmpty { mapOf(1 to 0) }
+    if (!trackMinSwr) return clamped
+    val bestIdx = findMinSwrIndex(samples) ?: return clamped
+    val targetId = if (activeMarkerId in clamped) activeMarkerId else (clamped.keys.minOrNull() ?: 1)
+    return clamped + (targetId to bestIdx)
 }
