@@ -77,6 +77,7 @@ enum class VnaTab(val shortTitle: String, val title: String) {
     RLC_ZIZL("RLC", "RLC Analysis"),
     GENERATOR("Gen", "CW Generator"),
     ANTENNA_CHECK("Ant", "Antenna Check"),
+    MULTIBAND("Bands", "Multi-Band"),
 }
 
 enum class AntennaSwrDisplayMode(val label: String) {
@@ -263,6 +264,14 @@ data class VnaUiState(
     val antennaActiveMarkerId: Int = 1,
     val antennaTrackMinSwr: Boolean = true,
 
+    // Multi-Band SWR summary
+    val multiBandSelectedIds: Set<String> = AmateurBands.DEFAULT_MULTIBAND_IDS,
+    val multiBandSteps: String = "51",
+    val multiBandOkThreshold: String = "2.0",
+    val multiBandResults: Map<String, MultiBandEntryResult> = emptyMap(),
+    val multiBandScanningBandId: String? = null,
+    val isMultiBandRunning: Boolean = false,
+
     val statusMessage: String? = null,
 ) {
     val isZizlActive: Boolean
@@ -320,6 +329,10 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val savedResonances = appPrefs.loadShowResonanceMarkers()
         val savedS11TrackMinSwr = appPrefs.loadS11TrackMinSwr()
+        val savedMultiBandIds = appPrefs.loadMultiBandIds()
+            ?.filter { id -> AmateurBands.findById(id) != null }
+            ?.toSet()
+            ?.takeIf { it.isNotEmpty() }
         val savedCableMode = appPrefs.loadCableModeName()?.let { name ->
             runCatching { CableMeasureMode.valueOf(name) }.getOrNull()
         }
@@ -338,6 +351,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 s21OhmScaleMode = savedS21OhmScale ?: it.s21OhmScaleMode,
                 showResonanceMarkers = savedResonances ?: it.showResonanceMarkers,
                 s11TrackMinSwr = savedS11TrackMinSwr ?: it.s11TrackMinSwr,
+                multiBandSelectedIds = savedMultiBandIds ?: it.multiBandSelectedIds,
                 cableMode = savedCableMode ?: it.cableMode,
                 cableVf = savedCableVf ?: it.cableVf,
             )
@@ -800,6 +814,8 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 isScanning = false,
                 continuousMode = null,
                 continuousTarget = null,
+                isMultiBandRunning = false,
+                multiBandScanningBandId = null,
                 genActive = false,
                 genActiveFreqHz = null,
                 sweepProgressPct = 0f,
@@ -853,7 +869,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 delay(10_000L)
                 val c = client ?: break
                 val st = _uiState.value
-                if (!st.isScanning && st.continuousMode == null && !st.isAutoCalRunning && !st.genActive) {
+                if (!st.isScanning && st.continuousMode == null && !st.isMultiBandRunning && !st.isAutoCalRunning && !st.genActive) {
                     runCatching { c.getTemperature() }.getOrNull()?.let { reading ->
                         recordTemperatureSample(reading.tempC)
                     }
@@ -1423,6 +1439,8 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 continuousMode = null,
                 continuousTarget = null,
+                isMultiBandRunning = false,
+                multiBandScanningBandId = null,
                 isScanning = false,
                 sweepProgressPct = 0f,
                 sweepProgressLabel = "Stopped",
@@ -1791,6 +1809,146 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 _uiState.update { it.copy(continuousMode = null, continuousTarget = null, isScanning = false) }
+            }
+        }
+    }
+
+    // --- Multi-Band SWR Controls ---
+
+    fun toggleMultiBandSelection(bandId: String) {
+        if (AmateurBands.findById(bandId) == null) return
+        var updatedIds: Set<String> = emptySet()
+        _uiState.update { st ->
+            val next = if (bandId in st.multiBandSelectedIds) {
+                st.multiBandSelectedIds - bandId
+            } else {
+                st.multiBandSelectedIds + bandId
+            }
+            updatedIds = next
+            st.copy(multiBandSelectedIds = next)
+        }
+        if (updatedIds.isNotEmpty()) {
+            appPrefs.saveMultiBandIds(updatedIds)
+        }
+    }
+
+    fun applyMultiBandPresetGroup(bandIds: Set<String>) {
+        val valid = bandIds.filter { AmateurBands.findById(it) != null }.toSet()
+        if (valid.isEmpty()) return
+        _uiState.update { it.copy(multiBandSelectedIds = valid) }
+        appPrefs.saveMultiBandIds(valid)
+    }
+
+    fun updateMultiBandConfig(steps: String? = null, okThreshold: String? = null) {
+        _uiState.update { cur ->
+            val nextSteps = steps ?: cur.multiBandSteps
+            val nextThresholdText = okThreshold ?: cur.multiBandOkThreshold
+            val parsedThreshold = (nextThresholdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
+            val reevaluated = cur.multiBandResults.mapValues { (_, entry) ->
+                val updatedAnalysis = TinyDsp.analyzeAntennaCheck(entry.sweep.samples, parsedThreshold) ?: entry.analysis
+                entry.copy(analysis = updatedAnalysis, okThresholdSwr = parsedThreshold)
+            }
+            cur.copy(
+                multiBandSteps = nextSteps,
+                multiBandOkThreshold = nextThresholdText,
+                multiBandResults = reevaluated,
+            )
+        }
+    }
+
+    fun runMultiBandSweep() {
+        val c = requireConnectedClient() ?: return
+        val stSnapshot = _uiState.value
+        val bands = AmateurBands.ALL.filter { it.id in stSnapshot.multiBandSelectedIds }
+        if (bands.isEmpty()) {
+            postLog("Select at least one band in Multi-Band setup.", isError = true)
+            return
+        }
+        val threshold = (stSnapshot.multiBandOkThreshold.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
+        activeSweepJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isMultiBandRunning = true,
+                multiBandScanningBandId = bands.first().id,
+                sweepProgressPct = 0f,
+                sweepProgressLabel = "Multi-Band 0/${bands.size}",
+            )
+        }
+        activeSweepJob = viewModelScope.launch {
+            try {
+                for ((index, band) in bands.withIndex()) {
+                    _uiState.update {
+                        it.copy(
+                            multiBandScanningBandId = band.id,
+                            sweepProgressLabel = "${band.label} (${index + 1}/${bands.size})",
+                        )
+                    }
+                    val raw = executeSingleScan(
+                        c = c,
+                        mode = ScanMode.S11,
+                        startMhzStr = band.startMhzText,
+                        stopMhzStr = band.stopMhzText,
+                        stepsStr = _uiState.value.multiBandSteps,
+                        overscansStr = "1",
+                    ) ?: break
+                    val curState = _uiState.value
+                    val baseSweep = TinyDsp.computeS11Sweep(raw, curState.s11Cal, curState.dspConfig)
+                    val sweep = applyZizlToSweep(baseSweep, curState)
+                    val analysis = TinyDsp.analyzeAntennaCheck(sweep.samples, threshold) ?: continue
+                    val entry = MultiBandEntryResult(
+                        band = band,
+                        sweep = sweep,
+                        analysis = analysis,
+                        okThresholdSwr = threshold,
+                    )
+                    _uiState.update { cur ->
+                        cur.copy(
+                            multiBandResults = cur.multiBandResults + (band.id to entry),
+                            sweepProgressPct = (index + 1).toFloat() / bands.size.toFloat(),
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isMultiBandRunning = false,
+                        multiBandScanningBandId = null,
+                        isScanning = false,
+                        sweepProgressLabel = if (it.multiBandResults.isNotEmpty()) "Done" else "Idle",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openBandInAntennaCheck(band: AmateurBandDef) {
+        val result = _uiState.value.multiBandResults[band.id]
+        lastAntennaRaw = null
+        _uiState.update { cur ->
+            if (result != null) {
+                val markers = applyMinSwrTracking(
+                    markers = mapOf(1 to result.analysis.minSwrIndex),
+                    activeMarkerId = 1,
+                    samples = result.sweep.samples,
+                    trackMinSwr = cur.antennaTrackMinSwr,
+                )
+                cur.copy(
+                    antennaBandId = band.id,
+                    antennaStartMhz = band.startMhzText,
+                    antennaStopMhz = band.stopMhzText,
+                    antennaSweep = result.sweep,
+                    antennaAnalysis = result.analysis,
+                    antennaMarkers = markers,
+                    antennaActiveMarkerId = 1,
+                    activeTab = VnaTab.ANTENNA_CHECK,
+                )
+            } else {
+                cur.copy(
+                    antennaBandId = band.id,
+                    antennaStartMhz = band.startMhzText,
+                    antennaStopMhz = band.stopMhzText,
+                    activeTab = VnaTab.ANTENNA_CHECK,
+                )
             }
         }
     }

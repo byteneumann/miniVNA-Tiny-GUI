@@ -225,6 +225,17 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_S11_TRACK_MIN_SWR, track).apply()
     }
 
+    fun loadMultiBandIds(): Set<String>? =
+        if (prefs.contains(KEY_MULTIBAND_IDS)) {
+            decodeEnumNames(prefs.getString(KEY_MULTIBAND_IDS, "") ?: "")
+        } else {
+            null
+        }
+
+    fun saveMultiBandIds(ids: Set<String>) {
+        prefs.edit().putString(KEY_MULTIBAND_IDS, encodeEnumNames(ids)).apply()
+    }
+
     fun loadCableModeName(): String? = prefs.getString(KEY_CABLE_MODE, null)
 
     fun saveCableModeName(name: String) {
@@ -260,6 +271,7 @@ class AppPreferences(context: Context) {
         private const val KEY_S21_OHM_SCALE = "s21_ohm_scale"
         private const val KEY_SHOW_RESONANCES = "show_resonances"
         private const val KEY_S11_TRACK_MIN_SWR = "s11_track_min_swr"
+        private const val KEY_MULTIBAND_IDS = "multiband_selected_ids"
         private const val KEY_CABLE_MODE = "cable_mode"
         private const val KEY_CABLE_VF = "cable_vf"
 

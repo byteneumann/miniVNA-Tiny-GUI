@@ -54,6 +54,8 @@ import com.minivna.tiny.viewmodel.AmateurBands
 import com.minivna.tiny.viewmodel.DbScaleMode
 import com.minivna.tiny.viewmodel.ImpedanceScaleMode
 import com.minivna.tiny.viewmodel.LandscapeSide
+import com.minivna.tiny.viewmodel.MultiBandEntryResult
+import com.minivna.tiny.viewmodel.MultiBandStatus
 import com.minivna.tiny.viewmodel.OrientationRestoreTracker
 import com.minivna.tiny.viewmodel.RlcDisplayMode
 import com.minivna.tiny.viewmodel.S11TraceKey
@@ -66,6 +68,9 @@ import com.minivna.tiny.viewmodel.ThermalStatus
 import com.minivna.tiny.viewmodel.VnaUiState
 import com.minivna.tiny.viewmodel.applyMinSwrTracking
 import com.minivna.tiny.viewmodel.findMinSwrIndex
+import com.minivna.tiny.viewmodel.formatMultiBandHeadline
+import com.minivna.tiny.viewmodel.formatMultiBandSubline
+import com.minivna.tiny.viewmodel.formatSwrCompact
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1338,6 +1343,46 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(0, highRes.worstSwrIndex)
         assertEquals(1, highRes.minSwrIndex)
         assertEquals(0.0, highRes.bandCoveredFraction, 1e-6)
+    }
+
+    @Test
+    fun `multi band status and condensed formatting classify ok partial high and pending`() {
+        assertEquals("1.25", formatSwrCompact(1.25))
+        assertEquals("3.4", formatSwrCompact(3.42))
+        assertEquals(">10", formatSwrCompact(12.3))
+        assertEquals(">10", formatSwrCompact(Double.NaN))
+
+        assertEquals("..." to MultiBandStatus.SCANNING, formatMultiBandHeadline(null, isScanning = true))
+        assertEquals("—" to MultiBandStatus.PENDING, formatMultiBandHeadline(null, isScanning = false))
+        assertEquals("", formatMultiBandSubline(null))
+
+        val band20 = AmateurBands.findById("20m")!!
+        val okSweep = S11SweepResult(
+            true, 40.0, 5.0, band20.startHz, band20.stopHz,
+            listOf(makeS11Point(14_000_000L, 0.1, 0.0), makeS11Point(14_350_000L, 0.25, 0.0)),
+        )
+        val okEntry = MultiBandEntryResult(band20, okSweep, TinyDsp.analyzeAntennaCheck(okSweep.samples, 2.0)!!, 2.0)
+        assertEquals(MultiBandStatus.OK, okEntry.status)
+        assertEquals("OK" to MultiBandStatus.OK, formatMultiBandHeadline(okEntry))
+        assertEquals("1.22–1.67", formatMultiBandSubline(okEntry))
+
+        val partialSweep = S11SweepResult(
+            true, 40.0, 5.0, band20.startHz, band20.stopHz,
+            listOf(makeS11Point(14_150_000L, 0.1, 0.0), makeS11Point(14_350_000L, 0.5, 0.0)),
+        )
+        val partialEntry = MultiBandEntryResult(band20, partialSweep, TinyDsp.analyzeAntennaCheck(partialSweep.samples, 2.0)!!, 2.0)
+        assertEquals(MultiBandStatus.PARTIAL, partialEntry.status)
+        assertEquals("1.22–3.0" to MultiBandStatus.PARTIAL, formatMultiBandHeadline(partialEntry))
+        assertEquals("min @ 14.2M", formatMultiBandSubline(partialEntry))
+
+        val highSweep = S11SweepResult(
+            true, 40.0, 5.0, band20.startHz, band20.stopHz,
+            listOf(makeS11Point(14_000_000L, 0.6, 0.0), makeS11Point(14_350_000L, 0.85, 0.0)),
+        )
+        val highEntry = MultiBandEntryResult(band20, highSweep, TinyDsp.analyzeAntennaCheck(highSweep.samples, 2.0)!!, 2.0)
+        assertEquals(MultiBandStatus.HIGH, highEntry.status)
+        assertEquals("4.0" to MultiBandStatus.HIGH, formatMultiBandHeadline(highEntry))
+        assertEquals("min @ 14M", formatMultiBandSubline(highEntry))
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {

@@ -1,5 +1,8 @@
 package com.minivna.tiny.viewmodel
 
+import com.minivna.tiny.dsp.AntennaCheckAnalysis
+import com.minivna.tiny.dsp.S11SweepResult
+import com.minivna.tiny.ui.format.RfFormatters
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -64,5 +67,63 @@ object AmateurBands {
         val s = startMhz.trim().toDoubleOrNull() ?: return null
         val e = stopMhz.trim().toDoubleOrNull() ?: return null
         return ALL.firstOrNull { abs(it.startMhz - s) < 1e-4 && abs(it.stopMhz - e) < 1e-4 }
+    }
+}
+
+enum class MultiBandStatus {
+    PENDING,
+    SCANNING,
+    OK,
+    PARTIAL,
+    HIGH,
+}
+
+data class MultiBandEntryResult(
+    val band: AmateurBandDef,
+    val sweep: S11SweepResult,
+    val analysis: AntennaCheckAnalysis,
+    val okThresholdSwr: Double,
+) {
+    val status: MultiBandStatus
+        get() = when {
+            analysis.worstSwr <= okThresholdSwr -> MultiBandStatus.OK
+            analysis.minSwr <= okThresholdSwr -> MultiBandStatus.PARTIAL
+            else -> MultiBandStatus.HIGH
+        }
+}
+
+fun formatSwrCompact(swr: Double): String = when {
+    !swr.isFinite() || swr >= 10.0 -> ">10"
+    swr < 3.0 -> String.format(Locale.US, "%.2f", swr)
+    else -> String.format(Locale.US, "%.1f", swr)
+}
+
+fun formatMultiBandHeadline(
+    result: MultiBandEntryResult?,
+    isScanning: Boolean = false,
+): Pair<String, MultiBandStatus> {
+    if (isScanning) return "..." to MultiBandStatus.SCANNING
+    if (result == null) return "—" to MultiBandStatus.PENDING
+    return when (result.status) {
+        MultiBandStatus.OK -> "OK" to MultiBandStatus.OK
+        MultiBandStatus.PARTIAL -> {
+            val lo = formatSwrCompact(result.analysis.minSwr)
+            val hi = formatSwrCompact(result.analysis.worstSwr)
+            "$lo–$hi" to MultiBandStatus.PARTIAL
+        }
+        MultiBandStatus.HIGH -> formatSwrCompact(result.analysis.minSwr) to MultiBandStatus.HIGH
+        MultiBandStatus.SCANNING -> "..." to MultiBandStatus.SCANNING
+        MultiBandStatus.PENDING -> "—" to MultiBandStatus.PENDING
+    }
+}
+
+fun formatMultiBandSubline(result: MultiBandEntryResult?): String {
+    if (result == null) return ""
+    return when (result.status) {
+        MultiBandStatus.OK ->
+            "${formatSwrCompact(result.analysis.minSwr)}–${formatSwrCompact(result.analysis.worstSwr)}"
+        MultiBandStatus.PARTIAL, MultiBandStatus.HIGH ->
+            "min @ ${RfFormatters.formatFreqShort(result.analysis.minSwrFreqHz.toDouble())}"
+        MultiBandStatus.SCANNING, MultiBandStatus.PENDING -> ""
     }
 }

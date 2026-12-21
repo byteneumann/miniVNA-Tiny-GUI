@@ -77,6 +77,7 @@ import com.minivna.tiny.ui.screens.CableScreen
 import com.minivna.tiny.ui.screens.CalibrationScreen
 import com.minivna.tiny.ui.screens.DeviceScreen
 import com.minivna.tiny.ui.screens.GeneratorScreen
+import com.minivna.tiny.ui.screens.MultiBandScreen
 import com.minivna.tiny.ui.screens.RlcZizlScreen
 import com.minivna.tiny.ui.screens.S11Screen
 import com.minivna.tiny.ui.screens.S21Screen
@@ -97,6 +98,7 @@ private val PRIMARY_TABS = listOf(
 
 private val SECONDARY_TABS = listOf(
     VnaTab.ANTENNA_CHECK,
+    VnaTab.MULTIBAND,
     VnaTab.CABLE,
     VnaTab.RLC_ZIZL,
     VnaTab.GENERATOR,
@@ -436,6 +438,18 @@ private fun ActiveTabContent(
             onMoveMarker = viewModel::moveAntennaMarker,
             onAddMarker = viewModel::addAntennaMarker,
             onRemoveMarker = viewModel::removeAntennaMarker,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        VnaTab.MULTIBAND -> MultiBandScreen(
+            state = state,
+            isLandscape = isLandscape,
+            onRunMultiBand = viewModel::runMultiBandSweep,
+            onStopSweep = viewModel::stopSweep,
+            onToggleBand = viewModel::toggleMultiBandSelection,
+            onApplyPresetGroup = viewModel::applyMultiBandPresetGroup,
+            onUpdateConfig = viewModel::updateMultiBandConfig,
+            onOpenBandDetail = viewModel::openBandInAntennaCheck,
             modifier = Modifier.fillMaxSize(),
         )
     }
