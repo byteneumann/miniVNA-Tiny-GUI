@@ -55,7 +55,8 @@ data class S11RawStandards(
     val standards: SolStandards = SolStandards(),
 )
 
-data class S11Calibration(
+data class S11CalSegment(
+    val blockId: String? = null,
     val calTempC: Double,
     val startHz: Long,
     val stopHz: Long,
@@ -65,10 +66,69 @@ data class S11Calibration(
     val source: String = "unknown",
 )
 
+data class S11BlockStandardInput(
+    val blockId: String?,
+    val open: RawScanBlock,
+    val short: RawScanBlock,
+    val load: RawScanBlock,
+)
+
+data class S11Calibration(
+    val calTempC: Double,
+    val startHz: Long,
+    val stopHz: Long,
+    val numSamples: Int,
+    val points: List<S11ErrorTerms>,
+    val rawStandards: S11RawStandards? = null,
+    val source: String = "unknown",
+    val segments: List<S11CalSegment> = emptyList(),
+) {
+    fun effectiveSegments(): List<S11CalSegment> = when {
+        segments.isNotEmpty() -> segments.sortedBy { it.startHz }
+        (rawStandards != null && rawStandards.freqs.isNotEmpty()) || points.isNotEmpty() -> listOf(
+            S11CalSegment(
+                blockId = null,
+                calTempC = calTempC,
+                startHz = startHz,
+                stopHz = stopHz,
+                numSamples = numSamples,
+                points = points,
+                rawStandards = rawStandards,
+                source = source,
+            ),
+        )
+        else -> emptyList()
+    }
+
+    fun calibratedBlockIds(): List<String> = effectiveSegments().mapNotNull { it.blockId }
+
+    fun coversRange(startHz: Long, stopHz: Long): Boolean =
+        CalibrationBlocks.coversRange(effectiveSegments().map { it.startHz to it.stopHz }, startHz, stopHz)
+
+    fun findSegmentForFrequency(freqHz: Long): S11CalSegment? =
+        effectiveSegments().firstOrNull { freqHz in it.startHz..it.stopHz }
+}
+
 data class S21ErrorTerms(
     val frequencyHz: Long,
     val eIso: Complex,
     val eThru: Complex,
+)
+
+data class S21CalSegment(
+    val blockId: String? = null,
+    val calTempC: Double,
+    val startHz: Long,
+    val stopHz: Long,
+    val numSamples: Int,
+    val points: List<S21ErrorTerms>,
+    val source: String = "unknown",
+)
+
+data class S21BlockStandardInput(
+    val blockId: String?,
+    val topen: RawScanBlock,
+    val loop: RawScanBlock,
 )
 
 data class S21Calibration(
@@ -78,7 +138,32 @@ data class S21Calibration(
     val numSamples: Int,
     val points: List<S21ErrorTerms>,
     val source: String = "unknown",
-)
+    val segments: List<S21CalSegment> = emptyList(),
+) {
+    fun effectiveSegments(): List<S21CalSegment> = when {
+        segments.isNotEmpty() -> segments.sortedBy { it.startHz }
+        points.isNotEmpty() -> listOf(
+            S21CalSegment(
+                blockId = null,
+                calTempC = calTempC,
+                startHz = startHz,
+                stopHz = stopHz,
+                numSamples = numSamples,
+                points = points,
+                source = source,
+            ),
+        )
+        else -> emptyList()
+    }
+
+    fun calibratedBlockIds(): List<String> = effectiveSegments().mapNotNull { it.blockId }
+
+    fun coversRange(startHz: Long, stopHz: Long): Boolean =
+        CalibrationBlocks.coversRange(effectiveSegments().map { it.startHz to it.stopHz }, startHz, stopHz)
+
+    fun findSegmentForFrequency(freqHz: Long): S21CalSegment? =
+        effectiveSegments().firstOrNull { freqHz in it.startHz..it.stopHz }
+}
 
 data class S11Point(
     val frequencyHz: Long,
@@ -589,6 +674,101 @@ object TinyDsp {
         )
     }
 
+    /**
+     * Build a segmented S11 SOL calibration from independent calibration blocks.
+     * Each block is filtered and switch-point-suppressed independently so FIR/MA taps never
+     * cross step-size boundaries.
+     */
+    fun buildS11CalibrationFromBlocks(
+        blockInputs: List<S11BlockStandardInput>,
+        cfg: DspConfig = DspConfig(),
+        standards: SolStandards = SolStandards(),
+    ): S11Calibration? {
+        if (blockInputs.isEmpty()) return null
+        val segments = blockInputs.map { input ->
+            val cal = buildS11CalibrationPoints(input.open, input.short, input.load, cfg, standards)
+            S11CalSegment(
+                blockId = input.blockId,
+                calTempC = cal.calTempC,
+                startHz = cal.startHz,
+                stopHz = cal.stopHz,
+                numSamples = cal.numSamples,
+                points = cal.points,
+                rawStandards = cal.rawStandards,
+                source = cal.source,
+            )
+        }.sortedBy { it.startHz }
+
+        val mergedPoints = ArrayList<S11ErrorTerms>(segments.sumOf { it.points.size })
+        var lastFreqHz = Long.MIN_VALUE
+        for (seg in segments) {
+            for (pt in seg.points) {
+                if (pt.frequencyHz > lastFreqHz) {
+                    mergedPoints.add(pt)
+                    lastFreqHz = pt.frequencyHz
+                }
+            }
+        }
+
+        val source = if (segments.all { it.source == "usb" }) "usb" else segments.first().source
+        return S11Calibration(
+            calTempC = meanFinite(segments.map { it.calTempC }, cfg.tempRefC),
+            startHz = segments.first().startHz,
+            stopHz = segments.last().stopHz,
+            numSamples = segments.sumOf { it.numSamples },
+            points = mergedPoints,
+            rawStandards = null,
+            source = source,
+            segments = segments,
+        )
+    }
+
+    /**
+     * Build a segmented S21 Thru-Isolation calibration from independent calibration blocks.
+     * Each block is filtered and switch-point-suppressed independently so FIR/MA taps never
+     * cross step-size boundaries.
+     */
+    fun buildS21CalibrationFromBlocks(
+        blockInputs: List<S21BlockStandardInput>,
+        cfg: DspConfig = DspConfig(),
+    ): S21Calibration? {
+        if (blockInputs.isEmpty()) return null
+        val segments = blockInputs.map { input ->
+            val cal = buildS21CalibrationPoints(input.topen, input.loop, cfg)
+            S21CalSegment(
+                blockId = input.blockId,
+                calTempC = cal.calTempC,
+                startHz = cal.startHz,
+                stopHz = cal.stopHz,
+                numSamples = cal.numSamples,
+                points = cal.points,
+                source = cal.source,
+            )
+        }.sortedBy { it.startHz }
+
+        val mergedPoints = ArrayList<S21ErrorTerms>(segments.sumOf { it.points.size })
+        var lastFreqHz = Long.MIN_VALUE
+        for (seg in segments) {
+            for (pt in seg.points) {
+                if (pt.frequencyHz > lastFreqHz) {
+                    mergedPoints.add(pt)
+                    lastFreqHz = pt.frequencyHz
+                }
+            }
+        }
+
+        val source = if (segments.all { it.source == "usb" }) "usb" else segments.first().source
+        return S21Calibration(
+            calTempC = meanFinite(segments.map { it.calTempC }, cfg.tempRefC),
+            startHz = segments.first().startHz,
+            stopHz = segments.last().stopHz,
+            numSamples = segments.sumOf { it.numSamples },
+            points = mergedPoints,
+            source = source,
+            segments = segments,
+        )
+    }
+
     fun interpolateS11CalibrationPoint(calPoints: List<S11ErrorTerms>, freqHz: Long): S11ErrorTerms? {
         val n = calPoints.size
         if (n == 0) return null
@@ -685,13 +865,9 @@ object TinyDsp {
         val measTempC = if (rawBlock.tempC.isFinite()) rawBlock.tempC else cfg.tempRefC
         val proc = preprocessRawSamples(rawBlock.samples, cfg)
         val z0 = cfg.z0
-        val calibrated = s11Cal != null &&
-            ((s11Cal.rawStandards != null && s11Cal.rawStandards.freqs.isNotEmpty()) || s11Cal.points.isNotEmpty())
-        val ifPhaseOffsetDeg = if (calibrated && cfg.enableTempIqComp) {
-            (s11Cal.calTempC - measTempC) * cfg.ifPhaseCorrectionDegPerC
-        } else {
-            0.0
-        }
+        val sweepMinHz = proc.minOfOrNull { it.frequencyHz } ?: rawBlock.startHz
+        val sweepMaxHz = proc.maxOfOrNull { it.frequencyHz } ?: rawBlock.stopHz
+        val calibrated = s11Cal != null && proc.isNotEmpty() && s11Cal.coversRange(sweepMinHz, sweepMaxHz)
 
         // Uncalibrated reference: 95th percentile of raw |I+jQ| so single glitch spikes do not crush proxy SWR
         var uncalRefMag = 1.0
@@ -707,16 +883,22 @@ object TinyDsp {
             val rawPhaseDeg = atan2(rawSample.q, rawSample.i) * 180.0 / PI
 
             if (calibrated) {
-                val calPt = if (s11Cal.rawStandards != null && s11Cal.rawStandards.freqs.isNotEmpty()) {
-                    interpolateAndSolveS11RawStandards(s11Cal.rawStandards, rawSample.frequencyHz)!!
+                val seg = s11Cal.findSegmentForFrequency(rawSample.frequencyHz)!!
+                val segIfPhaseOffsetDeg = if (cfg.enableTempIqComp) {
+                    (seg.calTempC - measTempC) * cfg.ifPhaseCorrectionDegPerC
                 } else {
-                    interpolateS11CalibrationPoint(s11Cal.points, rawSample.frequencyHz)!!
+                    0.0
+                }
+                val calPt = if (seg.rawStandards != null && seg.rawStandards.freqs.isNotEmpty()) {
+                    interpolateAndSolveS11RawStandards(seg.rawStandards, rawSample.frequencyHz)!!
+                } else {
+                    interpolateS11CalibrationPoint(seg.points, rawSample.frequencyHz)!!
                 }
                 val gamma = (mDut - calPt.e00) / ((mDut * calPt.e11) - calPt.deltaE)
                 val magRaw = gamma.abs()
                 val mag = min(magRaw, 1.0)
                 val returnLossDb = max(20.0 * log10(max(mag, 1e-6)), cfg.maxLossDb)
-                val phaseDeg = wrapPhase180(gamma.argDeg() + ifPhaseOffsetDeg)
+                val phaseDeg = wrapPhase180(gamma.argDeg() + segIfPhaseOffsetDeg)
                 val swr = if (mag >= 0.998) 999.9 else min((1.0 + mag) / (1.0 - mag), 999.9)
                 val gammaCorr = Complex.fromPolar(mag, phaseDeg * PI / 180.0)
                 val z = z0 * ((Complex.ONE + gammaCorr) / (Complex.ONE - gammaCorr))
@@ -793,12 +975,9 @@ object TinyDsp {
         val measTempC = if (rawBlock.tempC.isFinite()) rawBlock.tempC else cfg.tempRefC
         val proc = preprocessRawSamples(rawBlock.samples, cfg)
         val z0 = cfg.z0
-        val calibrated = s21Cal != null && s21Cal.points.isNotEmpty()
-        val ifPhaseOffsetDeg = if (calibrated && cfg.enableTempIqComp) {
-            (s21Cal.calTempC - measTempC) * cfg.ifPhaseCorrectionDegPerC
-        } else {
-            0.0
-        }
+        val sweepMinHz = proc.minOfOrNull { it.frequencyHz } ?: rawBlock.startHz
+        val sweepMaxHz = proc.maxOfOrNull { it.frequencyHz } ?: rawBlock.stopHz
+        val calibrated = s21Cal != null && proc.isNotEmpty() && s21Cal.coversRange(sweepMinHz, sweepMaxHz)
 
         val samples = proc.map { rawSample ->
             val mDut = applyTempAndIqCompensation(rawSample, measTempC, cfg)
@@ -806,11 +985,17 @@ object TinyDsp {
             val rawPhaseDeg = atan2(rawSample.q, rawSample.i) * 180.0 / PI
 
             if (calibrated) {
-                val calPt = interpolateS21CalibrationPoint(s21Cal.points, rawSample.frequencyHz)!!
+                val seg = s21Cal.findSegmentForFrequency(rawSample.frequencyHz)!!
+                val segIfPhaseOffsetDeg = if (cfg.enableTempIqComp) {
+                    (seg.calTempC - measTempC) * cfg.ifPhaseCorrectionDegPerC
+                } else {
+                    0.0
+                }
+                val calPt = interpolateS21CalibrationPoint(seg.points, rawSample.frequencyHz)!!
                 val s21 = (mDut - calPt.eIso) / calPt.eThru
                 val mag = s21.abs()
                 val transmissionLossDb = max(20.0 * log10(max(mag, 1e-6)), cfg.maxLossDb)
-                val phaseDeg = wrapPhase180(s21.argDeg() + ifPhaseOffsetDeg)
+                val phaseDeg = wrapPhase180(s21.argDeg() + segIfPhaseOffsetDeg)
                 val s21Corr = Complex.fromPolar(mag, phaseDeg * PI / 180.0)
                 var r = 0.0
                 var x = 0.0

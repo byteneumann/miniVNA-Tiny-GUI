@@ -1,6 +1,8 @@
 package com.minivna.tiny.storage
 
 import android.content.Context
+import com.minivna.tiny.dsp.CalScopeMode
+import com.minivna.tiny.dsp.CalibrationBlocks
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.DspConfig
 import com.minivna.tiny.dsp.FilterMode
@@ -11,22 +13,98 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class RawCalSet(
+data class S11BlockRawCal(
     val open: RawScanBlock? = null,
     val short: RawScanBlock? = null,
     val load: RawScanBlock? = null,
-    val topen: RawScanBlock? = null,
-    val loop: RawScanBlock? = null,
 ) {
-    fun filterSource(allowedSource: String): RawCalSet = RawCalSet(
+    fun isComplete(): Boolean = open != null && short != null && load != null
+
+    fun hasAny(): Boolean = open != null || short != null || load != null
+
+    fun filterSource(allowedSource: String): S11BlockRawCal = S11BlockRawCal(
         open = open?.takeIf { it.source == allowedSource },
         short = short?.takeIf { it.source == allowedSource },
         load = load?.takeIf { it.source == allowedSource },
+    )
+
+    fun coversRange(startHz: Long, stopHz: Long): Boolean {
+        val o = open ?: return false
+        val s = short ?: return false
+        val l = load ?: return false
+        return o.startHz <= startHz && o.stopHz >= stopHz &&
+            s.startHz <= startHz && s.stopHz >= stopHz &&
+            l.startHz <= startHz && l.stopHz >= stopHz
+    }
+}
+
+data class S21BlockRawCal(
+    val topen: RawScanBlock? = null,
+    val loop: RawScanBlock? = null,
+) {
+    fun isComplete(): Boolean = topen != null && loop != null
+
+    fun hasAny(): Boolean = topen != null || loop != null
+
+    fun filterSource(allowedSource: String): S21BlockRawCal = S21BlockRawCal(
         topen = topen?.takeIf { it.source == allowedSource },
         loop = loop?.takeIf { it.source == allowedSource },
     )
+}
 
-    fun hasAny(): Boolean = open != null || short != null || load != null || topen != null || loop != null
+data class RawCalSet(
+    val s11Mode: CalScopeMode = CalScopeMode.BLOCKS,
+    val s21Mode: CalScopeMode = CalScopeMode.BLOCKS,
+    val s11Blocks: Map<String, S11BlockRawCal> = emptyMap(),
+    val s21Blocks: Map<String, S21BlockRawCal> = emptyMap(),
+    val s11Custom: S11BlockRawCal = S11BlockRawCal(),
+    val s21Custom: S21BlockRawCal = S21BlockRawCal(),
+) {
+    fun filterSource(allowedSource: String): RawCalSet = RawCalSet(
+        s11Mode = s11Mode,
+        s21Mode = s21Mode,
+        s11Blocks = s11Blocks.mapValues { (_, v) -> v.filterSource(allowedSource) }.filterValues { it.hasAny() },
+        s21Blocks = s21Blocks.mapValues { (_, v) -> v.filterSource(allowedSource) }.filterValues { it.hasAny() },
+        s11Custom = s11Custom.filterSource(allowedSource),
+        s21Custom = s21Custom.filterSource(allowedSource),
+    )
+
+    fun hasAnyS11(): Boolean = s11Custom.hasAny() || s11Blocks.values.any { it.hasAny() }
+
+    fun hasAnyS21(): Boolean = s21Custom.hasAny() || s21Blocks.values.any { it.hasAny() }
+
+    fun hasAny(): Boolean = hasAnyS11() || hasAnyS21()
+
+    fun completeS11BlockIds(): List<String> =
+        CalibrationBlocks.ALL.map { it.id }.filter { s11Blocks[it]?.isComplete() == true }
+
+    fun completeS21BlockIds(): List<String> =
+        CalibrationBlocks.ALL.map { it.id }.filter { s21Blocks[it]?.isComplete() == true }
+
+    fun canApplyS11(): Boolean = when (s11Mode) {
+        CalScopeMode.BLOCKS -> completeS11BlockIds().isNotEmpty()
+        CalScopeMode.CUSTOM -> s11Custom.isComplete()
+    }
+
+    fun canApplyS21(): Boolean = when (s21Mode) {
+        CalScopeMode.BLOCKS -> completeS21BlockIds().isNotEmpty()
+        CalScopeMode.CUSTOM -> s21Custom.isComplete()
+    }
+
+    fun findIqAutoCalStandards(): S11BlockRawCal? {
+        val iqStart = CalibrationBlocks.IQ_AUTOCAL_START_HZ
+        val iqStop = CalibrationBlocks.IQ_AUTOCAL_STOP_HZ
+        val vhfBlock = s11Blocks[CalibrationBlocks.IQ_AUTOCAL_BLOCK_ID]
+        val preferred = if (s11Mode == CalScopeMode.BLOCKS) vhfBlock else s11Custom
+        val fallback = if (s11Mode == CalScopeMode.BLOCKS) s11Custom else vhfBlock
+        if (preferred?.coversRange(iqStart, iqStop) == true) return preferred
+        if (fallback?.coversRange(iqStart, iqStop) == true) return fallback
+        if (preferred?.isComplete() == true) return preferred
+        if (fallback?.isComplete() == true) return fallback
+        return CalibrationBlocks.ALL.firstNotNullOfOrNull { def ->
+            s11Blocks[def.id]?.takeIf { it.isComplete() }
+        }
+    }
 }
 
 data class CalibrationProfile(
@@ -82,10 +160,11 @@ fun mergeWithDefaultGenPresets(presets: List<Double>): List<Double> {
 
 /**
  * File-backed JSON calibration and DSP configuration storage in `context.filesDir`
- * using the `{ dspConfig, rawCal }` JSON export/import schema.
+ * using the v2 `{ schemaVersion: 2, calType, dspConfig, rawCal, genPresetsMhz }` schema.
  */
 object CalibrationStorage {
-    private const val FILE_NAME = "minivna_calibration_v1.json"
+    private const val FILE_NAME = "minivna_calibration_v2.json"
+    const val SCHEMA_VERSION = 2
 
     fun defaultCalibrationFile(context: Context): File = File(context.filesDir, FILE_NAME)
 
@@ -110,8 +189,8 @@ object CalibrationStorage {
     }
 
     fun detectCalType(rawCal: RawCalSet): String {
-        val hasS11 = rawCal.open != null || rawCal.short != null || rawCal.load != null
-        val hasS21 = rawCal.topen != null || rawCal.loop != null
+        val hasS11 = rawCal.hasAnyS11()
+        val hasS21 = rawCal.hasAnyS21()
         return when {
             hasS11 && hasS21 -> "S11+S21"
             hasS11 -> "S11"
@@ -129,15 +208,27 @@ object CalibrationStorage {
 
     fun serializeCalibrationJson(profile: CalibrationProfile, pretty: Boolean = false): String {
         val root = JSONObject()
+        root.put("schemaVersion", SCHEMA_VERSION)
         root.put("calType", detectCalType(profile.rawCal))
         root.put("dspConfig", dspConfigToJson(profile.dspConfig))
 
-        val rawObj = JSONObject()
-        rawObj.put("open", profile.rawCal.open?.let(::rawBlockToJson) ?: JSONObject.NULL)
-        rawObj.put("short", profile.rawCal.short?.let(::rawBlockToJson) ?: JSONObject.NULL)
-        rawObj.put("load", profile.rawCal.load?.let(::rawBlockToJson) ?: JSONObject.NULL)
-        rawObj.put("topen", profile.rawCal.topen?.let(::rawBlockToJson) ?: JSONObject.NULL)
-        rawObj.put("loop", profile.rawCal.loop?.let(::rawBlockToJson) ?: JSONObject.NULL)
+        val s11BlocksObj = JSONObject()
+        profile.rawCal.s11Blocks.forEach { (id, block) ->
+            if (block.hasAny()) s11BlocksObj.put(id, s11BlockCalToJson(block))
+        }
+        val s21BlocksObj = JSONObject()
+        profile.rawCal.s21Blocks.forEach { (id, block) ->
+            if (block.hasAny()) s21BlocksObj.put(id, s21BlockCalToJson(block))
+        }
+
+        val rawObj = JSONObject().apply {
+            put("s11Mode", profile.rawCal.s11Mode.name)
+            put("s21Mode", profile.rawCal.s21Mode.name)
+            put("s11Blocks", s11BlocksObj)
+            put("s21Blocks", s21BlocksObj)
+            put("s11Custom", s11BlockCalToJson(profile.rawCal.s11Custom))
+            put("s21Custom", s21BlockCalToJson(profile.rawCal.s21Custom))
+        }
         root.put("rawCal", rawObj)
 
         val presetsArr = JSONArray()
@@ -151,6 +242,12 @@ object CalibrationStorage {
 
     fun deserializeCalibrationJson(json: String): CalibrationProfile {
         val root = JSONObject(json)
+        val version = root.optInt("schemaVersion", 0)
+        if (version != SCHEMA_VERSION) {
+            throw IllegalArgumentException(
+                "Unsupported calibration JSON schema (expected v$SCHEMA_VERSION). Generate a new calibration.",
+            )
+        }
         val defaults = DspConfig()
 
         val dspObj = root.optJSONObject("dspConfig")
@@ -158,12 +255,41 @@ object CalibrationStorage {
 
         val rawObj = root.optJSONObject("rawCal")
         val rawCal = if (rawObj != null) {
+            val s11Mode = runCatching { CalScopeMode.valueOf(rawObj.optString("s11Mode", CalScopeMode.BLOCKS.name)) }
+                .getOrDefault(CalScopeMode.BLOCKS)
+            val s21Mode = runCatching { CalScopeMode.valueOf(rawObj.optString("s21Mode", CalScopeMode.BLOCKS.name)) }
+                .getOrDefault(CalScopeMode.BLOCKS)
+
+            val s11Blocks = mutableMapOf<String, S11BlockRawCal>()
+            rawObj.optJSONObject("s11Blocks")?.let { mapObj ->
+                val keys = mapObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val entry = mapObj.optJSONObject(key)?.let(::jsonToS11BlockCal)
+                    if (entry != null && entry.hasAny()) s11Blocks[key] = entry
+                }
+            }
+
+            val s21Blocks = mutableMapOf<String, S21BlockRawCal>()
+            rawObj.optJSONObject("s21Blocks")?.let { mapObj ->
+                val keys = mapObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val entry = mapObj.optJSONObject(key)?.let(::jsonToS21BlockCal)
+                    if (entry != null && entry.hasAny()) s21Blocks[key] = entry
+                }
+            }
+
+            val s11Custom = rawObj.optJSONObject("s11Custom")?.let(::jsonToS11BlockCal) ?: S11BlockRawCal()
+            val s21Custom = rawObj.optJSONObject("s21Custom")?.let(::jsonToS21BlockCal) ?: S21BlockRawCal()
+
             RawCalSet(
-                open = rawObj.optJSONObject("open")?.let(::jsonToRawBlock),
-                short = rawObj.optJSONObject("short")?.let(::jsonToRawBlock),
-                load = rawObj.optJSONObject("load")?.let(::jsonToRawBlock),
-                topen = rawObj.optJSONObject("topen")?.let(::jsonToRawBlock),
-                loop = rawObj.optJSONObject("loop")?.let(::jsonToRawBlock),
+                s11Mode = s11Mode,
+                s21Mode = s21Mode,
+                s11Blocks = s11Blocks,
+                s21Blocks = s21Blocks,
+                s11Custom = s11Custom,
+                s21Custom = s21Custom,
             )
         } else {
             RawCalSet()
@@ -187,6 +313,28 @@ object CalibrationStorage {
             genPresetsMhz = presets,
         )
     }
+
+    private fun s11BlockCalToJson(b: S11BlockRawCal): JSONObject = JSONObject().apply {
+        put("open", b.open?.let(::rawBlockToJson) ?: JSONObject.NULL)
+        put("short", b.short?.let(::rawBlockToJson) ?: JSONObject.NULL)
+        put("load", b.load?.let(::rawBlockToJson) ?: JSONObject.NULL)
+    }
+
+    private fun jsonToS11BlockCal(obj: JSONObject): S11BlockRawCal = S11BlockRawCal(
+        open = obj.optJSONObject("open")?.let(::jsonToRawBlock),
+        short = obj.optJSONObject("short")?.let(::jsonToRawBlock),
+        load = obj.optJSONObject("load")?.let(::jsonToRawBlock),
+    )
+
+    private fun s21BlockCalToJson(b: S21BlockRawCal): JSONObject = JSONObject().apply {
+        put("topen", b.topen?.let(::rawBlockToJson) ?: JSONObject.NULL)
+        put("loop", b.loop?.let(::rawBlockToJson) ?: JSONObject.NULL)
+    }
+
+    private fun jsonToS21BlockCal(obj: JSONObject): S21BlockRawCal = S21BlockRawCal(
+        topen = obj.optJSONObject("topen")?.let(::jsonToRawBlock),
+        loop = obj.optJSONObject("loop")?.let(::jsonToRawBlock),
+    )
 
     private fun dspConfigToJson(c: DspConfig): JSONObject = JSONObject().apply {
         put("enableTempIqComp", c.enableTempIqComp)

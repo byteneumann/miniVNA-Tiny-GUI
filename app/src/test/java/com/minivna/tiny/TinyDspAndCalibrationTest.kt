@@ -1,11 +1,14 @@
 package com.minivna.tiny
 
 import com.minivna.tiny.client.MiniVnaTinyClient
+import com.minivna.tiny.dsp.CalibrationBlocks
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.DspConfig
 import com.minivna.tiny.dsp.FilterMode
+import com.minivna.tiny.dsp.S11BlockStandardInput
 import com.minivna.tiny.dsp.S11Calibration
 import com.minivna.tiny.dsp.S11ErrorTerms
+import com.minivna.tiny.dsp.S21BlockStandardInput
 import com.minivna.tiny.dsp.TinyDsp
 import com.minivna.tiny.dsp.TransmissionLineZizl
 import com.minivna.tiny.dsp.wrapPhase180
@@ -101,19 +104,20 @@ class TinyDspAndCalibrationTest {
         val client = MiniVnaTinyClient(tr)
 
         val status = client.getDeviceStatus()
+        assertEquals("SIMULATOR", status.firmware)
         assertTrue(status.isTiny)
         assertTrue(abs(status.voltageV - 4.98) < 0.05)
         assertEquals(42.5, status.tempC, 1e-9)
 
         val cfg = DspConfig(enableTempIqComp = true, filterMode = FilterMode.NONE, peakSuppression = true)
 
-        // 1. S11 SOL calibration (1-150 MHz, 300 pts)
+        // 1. S11 SOL calibration (1-200 MHz, 400 pts) covering 130-160 MHz antenna and 100-200 MHz auto-cal
         tr.calStandardOverride = SimCalStandard.OPEN
-        val openBlock = client.scan(ScanMode.S11, 1_000_000L, 150_000_000L, 300)
+        val openBlock = client.scan(ScanMode.S11, 1_000_000L, 200_000_000L, 400)
         tr.calStandardOverride = SimCalStandard.SHORT
-        val shortBlock = client.scan(ScanMode.S11, 1_000_000L, 150_000_000L, 300)
+        val shortBlock = client.scan(ScanMode.S11, 1_000_000L, 200_000_000L, 400)
         tr.calStandardOverride = SimCalStandard.LOAD
-        val loadBlock = client.scan(ScanMode.S11, 1_000_000L, 150_000_000L, 300)
+        val loadBlock = client.scan(ScanMode.S11, 1_000_000L, 200_000_000L, 400)
         tr.calStandardOverride = null
         val s11Cal = TinyDsp.buildS11CalibrationPoints(openBlock, shortBlock, loadBlock, cfg)
 
@@ -485,6 +489,141 @@ class TinyDspAndCalibrationTest {
             "Expected resonance near 145 MHz calibrated, got ${calRes.map { it.frequencyHz / 1e6 }}",
             calRes.any { abs(it.frequencyHz / 1e6 - 145.0) <= 2.0 },
         )
+
+        tr.disconnect()
+    }
+
+    @Test
+    fun `simulator dutOverride simulates 3_5m coax while 2m antenna remains selected`() = runTest {
+        val tr = SimulatedVnaTransport()
+        tr.connect()
+        tr.virtualDut = VirtualDut.ANTENNA_145MHZ
+        val client = MiniVnaTinyClient(tr)
+        val cfg = DspConfig(enableTempIqComp = false, filterMode = FilterMode.NONE, peakSuppression = true)
+
+        tr.calStandardOverride = SimCalStandard.OPEN
+        val open = client.scan(ScanMode.S11, 1_000_000L, 120_000_000L, 400)
+        tr.calStandardOverride = SimCalStandard.SHORT
+        val short = client.scan(ScanMode.S11, 1_000_000L, 120_000_000L, 400)
+        tr.calStandardOverride = SimCalStandard.LOAD
+        val load = client.scan(ScanMode.S11, 1_000_000L, 120_000_000L, 400)
+        tr.calStandardOverride = null
+        val s11Cal = TinyDsp.buildS11CalibrationPoints(open, short, load, cfg)
+
+        // Override simulates coax without mutating virtualDut
+        tr.dutOverride = VirtualDut.COAX_3M5_RG58
+        val coaxRaw = client.scan(ScanMode.S11, 1_000_000L, 120_000_000L, 800)
+        tr.dutOverride = null
+        assertEquals(VirtualDut.ANTENNA_145MHZ, tr.virtualDut)
+
+        val coaxSweep = TinyDsp.computeS11Sweep(coaxRaw, s11Cal, cfg)
+        val cableResult = TinyDsp.analyzeCable(coaxSweep.samples, velocityFactor = 0.66)
+        assertNotNull(cableResult)
+        assertTrue("Expected coax crossings, got ${cableResult!!.crossings.size}", cableResult.crossings.size >= 2)
+        assertNotNull(cableResult.lengthM)
+        assertTrue("Expected ~3.5 m coax length, got ${cableResult.lengthM}", abs(cableResult.lengthM!! - 3.5) < 0.25)
+
+        // After clearing override, 2m antenna behavior is restored
+        val antRaw = client.scan(ScanMode.S11, 130_000_000L, 160_000_000L, 151)
+        val antSweep = TinyDsp.computeS11Sweep(antRaw, s11Cal, cfg)
+        val minSwrSample = antSweep.samples.minBy { it.swr }
+        assertTrue(abs(minSwrSample.frequencyHz - 145_000_000L) <= 1_000_000L)
+
+        tr.disconnect()
+    }
+
+    @Test
+    fun `six-block calibration sweeps continuously across seams and enforces strict 100pct coverage`() = runTest {
+        val tr = SimulatedVnaTransport()
+        tr.connect()
+        val client = MiniVnaTinyClient(tr)
+        val cfg = DspConfig(enableTempIqComp = false, filterMode = FilterMode.NONE, peakSuppression = true)
+
+        val s11Inputs = mutableListOf<S11BlockStandardInput>()
+        val s21Inputs = mutableListOf<S21BlockStandardInput>()
+        val loadBlocks = mutableMapOf<String, RawScanBlock>()
+        for (def in CalibrationBlocks.ALL) {
+            tr.calStandardOverride = SimCalStandard.SHORT
+            val s = client.scan(ScanMode.S11, def.startHz, def.stopHz, 120)
+            tr.calStandardOverride = SimCalStandard.OPEN
+            val o = client.scan(ScanMode.S11, def.startHz, def.stopHz, 120)
+            tr.calStandardOverride = SimCalStandard.LOAD
+            val l = client.scan(ScanMode.S11, def.startHz, def.stopHz, 120)
+            loadBlocks[def.id] = l
+            s11Inputs.add(S11BlockStandardInput(def.id, open = o, short = s, load = l))
+
+            tr.calStandardOverride = SimCalStandard.ISO
+            val iso = client.scan(ScanMode.S21, def.startHz, def.stopHz, 80)
+            tr.calStandardOverride = SimCalStandard.THRU
+            val thru = client.scan(ScanMode.S21, def.startHz, def.stopHz, 80)
+            s21Inputs.add(S21BlockStandardInput(def.id, topen = iso, loop = thru))
+        }
+        tr.calStandardOverride = null
+
+        val fullS11Cal = TinyDsp.buildS11CalibrationFromBlocks(s11Inputs, cfg)!!
+        assertEquals(CalibrationBlocks.ALL.map { it.id }, fullS11Cal.calibratedBlockIds())
+        assertTrue(fullS11Cal.coversRange(1_000_000L, 3_000_000_000L))
+
+        val seamRanges = listOf(
+            20_000_000L to 40_000_000L,
+            80_000_000L to 120_000_000L,
+            250_000_000L to 350_000_000L,
+            950_000_000L to 1_100_000_000L,
+            1_900_000_000L to 2_100_000_000L,
+        )
+        tr.calStandardOverride = SimCalStandard.LOAD
+        for ((startHz, stopHz) in seamRanges) {
+            val rawLoad = client.scan(ScanMode.S11, startHz, stopHz, 61)
+            val sweep = TinyDsp.computeS11Sweep(rawLoad, fullS11Cal, cfg)
+            assertTrue("Expected calibrated seam sweep $startHz..$stopHz", sweep.calibrated)
+            assertTrue("Expected passive |Γ| < 1", sweep.samples.all { it.mag < 1.0 })
+            assertTrue(
+                "Expected load RL < -35 dB across seam $startHz..$stopHz, worst=${sweep.samples.maxOf { it.returnLossDb }}",
+                sweep.samples.all { it.returnLossDb < -35.0 },
+            )
+        }
+        tr.calStandardOverride = null
+
+        // Strict coverage: partial blocks (hf + vhf, missing low_vhf) must NOT calibrate gap or crossing sweeps
+        val partialInputs = s11Inputs.filter { it.blockId == "hf" || it.blockId == "vhf" }
+        val partialS11Cal = TinyDsp.buildS11CalibrationFromBlocks(partialInputs, cfg)!!
+        assertTrue(partialS11Cal.coversRange(1_000_000L, 30_000_000L))
+        assertTrue(partialS11Cal.coversRange(100_000_000L, 300_000_000L))
+        assertTrue(!partialS11Cal.coversRange(50_000_000L, 52_000_000L))
+        assertTrue(!partialS11Cal.coversRange(25_000_000L, 35_000_000L))
+        assertTrue(!partialS11Cal.coversRange(10_000_000L, 200_000_000L))
+
+        val gapRaw = client.scan(ScanMode.S11, 50_000_000L, 52_000_000L, 11)
+        assertTrue(!TinyDsp.computeS11Sweep(gapRaw, partialS11Cal, cfg).calibrated)
+        val crossRaw = client.scan(ScanMode.S11, 25_000_000L, 35_000_000L, 11)
+        assertTrue(!TinyDsp.computeS11Sweep(crossRaw, partialS11Cal, cfg).calibrated)
+        val spanGapRaw = client.scan(ScanMode.S11, 10_000_000L, 200_000_000L, 2)
+        assertTrue(!TinyDsp.computeS11Sweep(spanGapRaw, partialS11Cal, cfg).calibrated)
+        val insideHf = TinyDsp.computeS11Sweep(loadBlocks["hf"]!!, partialS11Cal, cfg)
+        assertTrue(insideHf.calibrated)
+
+        // Same strict check for S21
+        val partialS21Cal = TinyDsp.buildS21CalibrationFromBlocks(
+            s21Inputs.filter { it.blockId == "hf" || it.blockId == "vhf" },
+            cfg,
+        )!!
+        val s21GapRaw = client.scan(ScanMode.S21, 50_000_000L, 52_000_000L, 11)
+        assertTrue(!TinyDsp.computeS21Sweep(s21GapRaw, partialS21Cal, cfg).calibrated)
+        val s21InsideRaw = client.scan(ScanMode.S21, 10_000_000L, 20_000_000L, 11)
+        assertTrue(TinyDsp.computeS21Sweep(s21InsideRaw, partialS21Cal, cfg).calibrated)
+
+        // Per-block preprocessing isolation: MA10 filter must not shift the start of block 2 using block 1
+        val maCfg = DspConfig(enableTempIqComp = false, filterMode = FilterMode.MA10, peakSuppression = false)
+        val isolatedCal = TinyDsp.buildS11CalibrationFromBlocks(s11Inputs.take(2), maCfg)!!
+        val block2Only = TinyDsp.buildS11CalibrationPoints(
+            s11Inputs[1].open,
+            s11Inputs[1].short,
+            s11Inputs[1].load,
+            maCfg,
+        )
+        val seg2 = isolatedCal.segments[1]
+        assertEquals(block2Only.points.first().e00.re, seg2.points.first().e00.re, 1e-12)
+        assertEquals(block2Only.points.first().e00.im, seg2.points.first().e00.im, 1e-12)
 
         tr.disconnect()
     }
