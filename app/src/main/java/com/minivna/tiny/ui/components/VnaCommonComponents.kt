@@ -828,6 +828,7 @@ data class MarkerDisplayEntry(
     val color: Color,
     val summaryText: String,
     val segments: List<MarkerMetricSegment> = emptyList(),
+    val isTrackingMinSwr: Boolean = false,
 )
 
 @Composable
@@ -899,7 +900,7 @@ fun MultiMarkerBar(
                                             .background(entry.color),
                                     )
                                     Text(
-                                        text = "M${entry.id}",
+                                        text = if (entry.isTrackingMinSwr) "M${entry.id}↓" else "M${entry.id}",
                                         fontSize = 12.5.sp,
                                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
                                         fontFamily = FontFamily.Monospace,

@@ -146,21 +146,42 @@ fun findMinSwrIndex(samples: List<S11Point>): Int? {
 }
 
 /**
- * Clamps all markers into `0..samples.lastIndex`, and when [trackMinSwr] is `true`,
- * moves [activeMarkerId] (falling back to the smallest existing key or `1`) to the minimum SWR sample.
+ * Toggles Min SWR tracking for [activeMarkerId].
+ * Tracking applies to at most one marker at a time.
+ */
+fun toggleMinSwrMarkerId(currentTrackedMarkerId: Int?, activeMarkerId: Int): Int? =
+    if (currentTrackedMarkerId == activeMarkerId) null else activeMarkerId
+
+/**
+ * Clamps all markers into `0..samples.lastIndex`, and when [minSwrMarkerId] is non-null
+ * and present in [markers], moves only that single marker to the minimum SWR sample.
  */
 fun applyMinSwrTracking(
     markers: Map<Int, Int>,
-    activeMarkerId: Int,
+    minSwrMarkerId: Int?,
     samples: List<S11Point>,
-    trackMinSwr: Boolean,
 ): Map<Int, Int> {
     if (samples.isEmpty()) return mapOf(1 to 0)
     val last = samples.lastIndex
     val clamped = markers.mapValues { (_, idx) -> idx.coerceIn(0, last) }
         .ifEmpty { mapOf(1 to 0) }
-    if (!trackMinSwr) return clamped
+    if (minSwrMarkerId == null || minSwrMarkerId !in clamped) return clamped
     val bestIdx = findMinSwrIndex(samples) ?: return clamped
-    val targetId = if (activeMarkerId in clamped) activeMarkerId else (clamped.keys.minOrNull() ?: 1)
-    return clamped + (targetId to bestIdx)
+    return clamped + (minSwrMarkerId to bestIdx)
+}
+
+/**
+ * Moves [markerId] to [index] clamped within `0..maxIndex`, or returns `null` when
+ * [markerId] is locked by Min SWR tracking ([lockedMarkerId]).
+ */
+fun moveMarkerIfAllowed(
+    markers: Map<Int, Int>,
+    markerId: Int,
+    index: Int,
+    maxIndex: Int,
+    lockedMarkerId: Int?,
+): Map<Int, Int>? {
+    val id = markerId.coerceIn(1, 4)
+    if (id == lockedMarkerId) return null
+    return markers + (id to index.coerceIn(0, maxIndex.coerceAtLeast(0)))
 }

@@ -131,6 +131,8 @@ fun SmithChart(
                         if (currentMarkers.any { it.id == latestActiveId }) latestActiveId
                         else currentMarkers.firstOrNull()?.id ?: 1
                         )
+                    val canDrag = latestOnMove != null &&
+                        (currentMarkers.firstOrNull { it.id == dragId }?.draggable ?: true)
 
                     val dragThresholdPx = maxOf(viewConfiguration.touchSlop, 10.dp.toPx())
                     var isDragging = false
@@ -148,7 +150,7 @@ fun SmithChart(
                             }
                             if (!isDragging) {
                                 val dist = hypot(change.position.x - down.position.x, change.position.y - down.position.y)
-                                if (latestOnMove != null && dist >= dragThresholdPx) {
+                                if (canDrag && dist >= dragThresholdPx) {
                                     isDragging = true
                                     draggingMarkerId = dragId
                                     change.consume()

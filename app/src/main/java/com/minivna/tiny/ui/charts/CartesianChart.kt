@@ -70,6 +70,7 @@ data class ChartMarker(
     val index: Int,
     val color: Color,
     val label: String = "M$id",
+    val draggable: Boolean = true,
 )
 
 data class ResonanceAnnotation(
@@ -260,6 +261,8 @@ fun CartesianChart(
                         if (currentMarkers.any { it.id == latestActiveId }) latestActiveId
                         else currentMarkers.firstOrNull()?.id ?: 1
                         )
+                    val canDrag = latestOnMove != null &&
+                        (currentMarkers.firstOrNull { it.id == dragId }?.draggable ?: true)
 
                     val dragThresholdPx = max(viewConfiguration.touchSlop, 10.dp.toPx())
                     val startX = down.position.x
@@ -279,7 +282,7 @@ fun CartesianChart(
                                 break
                             }
                             if (!isDragging) {
-                                if (latestOnMove != null &&
+                                if (canDrag &&
                                     ChartMath.hasExceededDragThreshold(change.position.x - startX, dragThresholdPx)
                                 ) {
                                     isDragging = true
@@ -491,7 +494,11 @@ fun CartesianChart(
                     if (!refLine.label.isNullOrBlank()) {
                         val refStyle = scaleBadgeStyle.copy(color = refLine.color, fontSize = 9.5.sp)
                         val m = textMeasurer.measure(refLine.label, refStyle)
-                        val tx = (leftPad + plotW - m.size.width - 4.dp.toPx()).coerceAtLeast(leftPad + 2f)
+                        val tx = if (refLine.axis == AxisSide.LEFT) {
+                            (leftPad + 4.dp.toPx()).coerceAtMost(leftPad + plotW - m.size.width - 2f)
+                        } else {
+                            (leftPad + plotW - m.size.width - 4.dp.toPx()).coerceAtLeast(leftPad + 2f)
+                        }
                         val ty = (ry - m.size.height - 2.dp.toPx()).coerceAtLeast(topPad + 2f)
                         drawText(m, topLeft = Offset(tx, ty))
                     }
