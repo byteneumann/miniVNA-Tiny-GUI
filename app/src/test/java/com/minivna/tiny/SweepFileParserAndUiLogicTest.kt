@@ -1,5 +1,7 @@
 package com.minivna.tiny
 
+import com.minivna.tiny.dsp.CalScopeMode
+import com.minivna.tiny.dsp.CalibrationBlocks
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.ComponentResonanceAnalysis
 import com.minivna.tiny.dsp.PrimaryComponentValue
@@ -20,6 +22,8 @@ import com.minivna.tiny.storage.DEFAULT_GEN_PRESETS
 import com.minivna.tiny.storage.DEFAULT_HAM_BAND_PRESETS
 import com.minivna.tiny.storage.ImportedSweep
 import com.minivna.tiny.storage.RawCalSet
+import com.minivna.tiny.storage.S11BlockRawCal
+import com.minivna.tiny.storage.S21BlockRawCal
 import com.minivna.tiny.storage.StorageMediaType
 import com.minivna.tiny.storage.StorageSettings
 import com.minivna.tiny.storage.SweepFileParser
@@ -41,11 +45,11 @@ import com.minivna.tiny.ui.screens.GEN_NUDGE_ROWS
 import com.minivna.tiny.ui.screens.GEN_PLUS_STEPS
 import com.minivna.tiny.ui.screens.assignS11Axes
 import com.minivna.tiny.ui.screens.assignS21Axes
+import com.minivna.tiny.ui.screens.buildAntennaChartData
 import com.minivna.tiny.ui.screens.buildRlcResonanceAnnotations
 import com.minivna.tiny.ui.screens.buildS11ChartData
 import com.minivna.tiny.ui.screens.computeZizlApplyState
 import com.minivna.tiny.ui.screens.findMatchingCoaxVfPreset
-import com.minivna.tiny.ui.screens.formatCalStatusBadge
 import com.minivna.tiny.ui.screens.formatS11SelectedSegments
 import com.minivna.tiny.ui.screens.formatS11SelectedValues
 import com.minivna.tiny.ui.theme.DarkVnaPalette
@@ -65,12 +69,15 @@ import com.minivna.tiny.viewmodel.TempSample
 import com.minivna.tiny.viewmodel.ThermalStability
 import com.minivna.tiny.viewmodel.ThermalState
 import com.minivna.tiny.viewmodel.ThermalStatus
+import com.minivna.tiny.viewmodel.VnaTab
 import com.minivna.tiny.viewmodel.VnaUiState
 import com.minivna.tiny.viewmodel.applyMinSwrTracking
 import com.minivna.tiny.viewmodel.findMinSwrIndex
 import com.minivna.tiny.viewmodel.formatMultiBandHeadline
 import com.minivna.tiny.viewmodel.formatMultiBandSubline
 import com.minivna.tiny.viewmodel.formatSwrCompact
+import com.minivna.tiny.viewmodel.moveMarkerIfAllowed
+import com.minivna.tiny.viewmodel.toggleMinSwrMarkerId
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,12 +126,18 @@ class SweepFileParserAndUiLogicTest {
     }
 
     @Test
-    fun `compact frequency formatter omits spaces for dense marker footer`() {
+    fun `compact frequency formatter uses three decimals and SWR formatter uses one decimal`() {
         assertEquals("—", RfFormatters.formatFreqCompact(null as Long?))
         assertEquals("500Hz", RfFormatters.formatFreqCompact(500L))
-        assertEquals("50.5k", RfFormatters.formatFreqCompact(50_500L))
+        assertEquals("50.500k", RfFormatters.formatFreqCompact(50_500L))
         assertEquals("14.175M", RfFormatters.formatFreqCompact(14_175_000L))
-        assertEquals("2.4500G", RfFormatters.formatFreqCompact(2_450_000_000L))
+        assertEquals("2.450G", RfFormatters.formatFreqCompact(2_450_000_000L))
+        assertEquals("50.500 kHz", RfFormatters.formatFreq(50_500L))
+        assertEquals("14.175 MHz", RfFormatters.formatFreq(14_175_000L))
+        assertEquals("2.450 GHz", RfFormatters.formatFreq(2_450_000_000L))
+        assertEquals("1.0", RfFormatters.formatSwr(1.0))
+        assertEquals("1.6", RfFormatters.formatSwr(1.576))
+        assertEquals("12.3", RfFormatters.formatSwr(12.34))
     }
 
     @Test
@@ -142,7 +155,7 @@ class SweepFileParserAndUiLogicTest {
             ),
         )
         val hs = RfFormatters.HALF_SPACE
-        assertTrue(formatted.contains("SWR${hs}"))
+        assertTrue(formatted.contains("SWR${hs}1.6"))
         assertTrue(formatted.contains("RL${hs}"))
         assertTrue(formatted.contains("R${hs}"))
         assertTrue(formatted.contains("X${hs}"))
@@ -710,56 +723,6 @@ class SweepFileParserAndUiLogicTest {
     }
 
     @Test
-    fun `calibration status badges show explicit labels`() {
-        assertEquals(
-            "S11: Not calibrated" to BadgeTone.OFF,
-            formatCalStatusBadge("S11", isCalibrated = false, pendingApply = false, allStandardsCaptured = false),
-        )
-        assertEquals(
-            "S11: Apply ready" to BadgeTone.WARN,
-            formatCalStatusBadge("S11", isCalibrated = false, pendingApply = true, allStandardsCaptured = true),
-        )
-        assertEquals(
-            "S21: Calibrated" to BadgeTone.OK,
-            formatCalStatusBadge("S21", isCalibrated = true, pendingApply = false, allStandardsCaptured = true),
-        )
-        assertEquals(
-            "S21: Apply ready" to BadgeTone.WARN,
-            formatCalStatusBadge("S21", isCalibrated = true, pendingApply = true, allStandardsCaptured = true),
-        )
-        assertEquals(
-            "S11: Calibrated" to BadgeTone.OK,
-            formatCalStatusBadge(
-                "S11",
-                isCalibrated = true,
-                pendingApply = false,
-                allStandardsCaptured = true,
-                calTempDeltaC = 2.0,
-            ),
-        )
-        assertEquals(
-            "S11: Cal ΔT +2.5°C" to BadgeTone.ERR,
-            formatCalStatusBadge(
-                "S11",
-                isCalibrated = true,
-                pendingApply = false,
-                allStandardsCaptured = true,
-                calTempDeltaC = 2.5,
-            ),
-        )
-        assertEquals(
-            "S21: Cal ΔT -2.3°C" to BadgeTone.ERR,
-            formatCalStatusBadge(
-                "S21",
-                isCalibrated = true,
-                pendingApply = false,
-                allStandardsCaptured = true,
-                calTempDeltaC = -2.3,
-            ),
-        )
-    }
-
-    @Test
     fun `s11 marker footer segments match chart trace colors`() {
         val pt = makeS11Point(14_150_000L, 0.20, -0.10)
         val colors = DarkVnaPalette
@@ -798,17 +761,20 @@ class SweepFileParserAndUiLogicTest {
         assertEquals("miniVNA_cal", CalibrationStorage.buildExportFilenamePrefix(empty))
         assertEquals("NONE", JSONObject(CalibrationStorage.serializeCalibrationJson(CalibrationProfile(rawCal = empty))).getString("calType"))
 
-        val s11Only = RawCalSet(open = sampleBlock)
+        val s11Only = RawCalSet(s11Blocks = mapOf("hf" to S11BlockRawCal(open = sampleBlock)))
         assertEquals("S11", CalibrationStorage.detectCalType(s11Only))
         assertEquals("miniVNA_cal_S11", CalibrationStorage.buildExportFilenamePrefix(s11Only))
         assertEquals("S11", JSONObject(CalibrationStorage.serializeCalibrationJson(CalibrationProfile(rawCal = s11Only))).getString("calType"))
 
-        val s21Only = RawCalSet(loop = s21Block)
+        val s21Only = RawCalSet(s21Blocks = mapOf("hf" to S21BlockRawCal(loop = s21Block)))
         assertEquals("S21", CalibrationStorage.detectCalType(s21Only))
         assertEquals("miniVNA_cal_S21", CalibrationStorage.buildExportFilenamePrefix(s21Only))
         assertEquals("S21", JSONObject(CalibrationStorage.serializeCalibrationJson(CalibrationProfile(rawCal = s21Only))).getString("calType"))
 
-        val both = RawCalSet(open = sampleBlock, topen = s21Block)
+        val both = RawCalSet(
+            s11Blocks = mapOf("hf" to S11BlockRawCal(open = sampleBlock)),
+            s21Custom = S21BlockRawCal(topen = s21Block),
+        )
         assertEquals("S11+S21", CalibrationStorage.detectCalType(both))
         assertEquals("miniVNA_cal_S11_S21", CalibrationStorage.buildExportFilenamePrefix(both))
         assertEquals("S11+S21", JSONObject(CalibrationStorage.serializeCalibrationJson(CalibrationProfile(rawCal = both))).getString("calType"))
@@ -819,33 +785,86 @@ class SweepFileParserAndUiLogicTest {
         val usbBlock = RawScanBlock(
             mode = ScanMode.S11,
             startHz = 1_000_000L,
-            stopHz = 3_000_000_000L,
+            stopHz = 30_000_000L,
             numSamples = 1,
             tempC = 46.3,
             source = "usb",
             samples = listOf(RawSample(1_000_000L, 0.0, 0.0, 0.0, 0.0, 2_900_000.0, 0.0)),
         )
-        val simBlock = usbBlock.copy(source = "sim", tempC = 42.5)
-        val mixed = RawCalSet(open = usbBlock, short = usbBlock, load = usbBlock, topen = simBlock, loop = simBlock)
+        val simBlock = usbBlock.copy(mode = ScanMode.S21, source = "sim", tempC = 42.5)
+        val mixed = RawCalSet(
+            s11Mode = CalScopeMode.BLOCKS,
+            s21Mode = CalScopeMode.BLOCKS,
+            s11Blocks = mapOf(
+                "hf" to S11BlockRawCal(open = usbBlock, short = usbBlock, load = usbBlock),
+                "vhf" to S11BlockRawCal(open = simBlock.copy(mode = ScanMode.S11)),
+            ),
+            s21Blocks = mapOf(
+                "hf" to S21BlockRawCal(topen = simBlock, loop = simBlock),
+            ),
+            s11Custom = S11BlockRawCal(open = usbBlock),
+            s21Custom = S21BlockRawCal(loop = simBlock),
+        )
 
         assertTrue(mixed.hasAny())
         assertFalse(RawCalSet().hasAny())
 
         val usbOnly = mixed.filterSource("usb")
-        assertNotNull(usbOnly.open)
-        assertNotNull(usbOnly.short)
-        assertNotNull(usbOnly.load)
-        assertNull(usbOnly.topen)
-        assertNull(usbOnly.loop)
+        assertTrue(usbOnly.s11Blocks["hf"]!!.isComplete())
+        assertNull(usbOnly.s11Blocks["vhf"])
+        assertTrue(usbOnly.s21Blocks.isEmpty())
+        assertNotNull(usbOnly.s11Custom.open)
+        assertNull(usbOnly.s21Custom.loop)
 
         val simOnly = mixed.filterSource("sim")
-        assertNull(simOnly.open)
-        assertNull(simOnly.short)
-        assertNull(simOnly.load)
-        assertNotNull(simOnly.topen)
-        assertNotNull(simOnly.loop)
+        assertNull(simOnly.s11Blocks["hf"])
+        assertNotNull(simOnly.s11Blocks["vhf"]?.open)
+        assertTrue(simOnly.s21Blocks["hf"]!!.isComplete())
+        assertNull(simOnly.s11Custom.open)
+        assertNotNull(simOnly.s21Custom.loop)
 
-        assertFalse(RawCalSet(open = usbBlock).filterSource("sim").hasAny())
+        assertFalse(
+            RawCalSet(s11Blocks = mapOf("hf" to S11BlockRawCal(open = usbBlock))).filterSource("sim").hasAny(),
+        )
+    }
+
+    @Test
+    fun `six calibration blocks are gap-free and contain every amateur band and IQ auto-cal range`() {
+        val blocks = CalibrationBlocks.ALL
+        assertEquals(6, blocks.size)
+        assertEquals(1_000_000L, blocks.first().startHz)
+        assertEquals(3_000_000_000L, blocks.last().stopHz)
+        val expectedSeams = listOf(30_000_000L, 100_000_000L, 300_000_000L, 1_000_000_000L, 2_000_000_000L)
+        for (i in 0 until blocks.size - 1) {
+            assertEquals(expectedSeams[i], blocks[i].stopHz)
+            assertEquals(blocks[i].stopHz, blocks[i + 1].startHz)
+        }
+        assertTrue(CalibrationBlocks.coversRange(blocks.map { it.startHz to it.stopHz }, 1_000_000L, 3_000_000_000L))
+
+        // Every amateur band sits completely inside a single block
+        for (band in AmateurBands.ALL) {
+            assertTrue(
+                "Band ${band.id} (${band.startHz}..${band.stopHz}) straddles a block boundary",
+                blocks.any { band.startHz >= it.startHz && band.stopHz <= it.stopHz },
+            )
+        }
+        // I/Q auto-cal (100-200 MHz) fits inside vhf block
+        val vhf = CalibrationBlocks.findById(CalibrationBlocks.IQ_AUTOCAL_BLOCK_ID)!!
+        assertTrue(vhf.startHz <= CalibrationBlocks.IQ_AUTOCAL_START_HZ)
+        assertTrue(vhf.stopHz >= CalibrationBlocks.IQ_AUTOCAL_STOP_HZ)
+
+        // Contiguous interval merge & coverage summaries
+        val hfAndLowVhf = listOf(1_000_000L to 30_000_000L, 30_000_000L to 100_000_000L)
+        assertEquals(listOf(1_000_000L to 100_000_000L), CalibrationBlocks.mergeContiguousIntervals(hfAndLowVhf))
+        assertTrue(CalibrationBlocks.coversRange(hfAndLowVhf, 20_000_000L, 60_000_000L))
+        assertFalse(CalibrationBlocks.coversRange(listOf(1_000_000L to 30_000_000L, 100_000_000L to 300_000_000L), 20_000_000L, 150_000_000L))
+
+        assertEquals("6/6 (1M–3G)", CalibrationBlocks.formatCoverageSummary(CalibrationBlocks.ALL_IDS))
+        assertEquals("4/6 (1M–1G)", CalibrationBlocks.formatCoverageSummary(CalibrationBlocks.HF_TO_UHF_IDS))
+        assertEquals("1/6 (1M–30M)", CalibrationBlocks.formatCoverageSummary(CalibrationBlocks.HF_ONLY_IDS))
+        assertEquals("2/6 (HF, VHF)", CalibrationBlocks.formatCoverageSummary(setOf("hf", "vhf")))
+        assertEquals("1M–40M", CalibrationBlocks.formatCoverageSummary(emptyList(), 1_000_000L, 40_000_000L))
+        assertEquals("Not calibrated", CalibrationBlocks.formatCoverageSummary(emptyList()))
     }
 
     @Test
@@ -1205,32 +1224,37 @@ class SweepFileParserAndUiLogicTest {
         )
         assertEquals(2, findMinSwrIndex(samples))
 
-        // Tracking off preserves clamped markers
+        // Tracking off (null) preserves clamped markers
         assertEquals(
             mapOf(1 to 0, 2 to 3),
-            applyMinSwrTracking(mapOf(1 to 0, 2 to 99), activeMarkerId = 2, samples = samples, trackMinSwr = false),
+            applyMinSwrTracking(mapOf(1 to 0, 2 to 99), minSwrMarkerId = null, samples = samples),
         )
 
-        // Tracking on moves M1 when M1 is active
+        // Tracking on M1 moves only M1 even when another marker exists
         assertEquals(
             mapOf(1 to 2, 2 to 3),
-            applyMinSwrTracking(mapOf(1 to 0, 2 to 3), activeMarkerId = 1, samples = samples, trackMinSwr = true),
+            applyMinSwrTracking(mapOf(1 to 0, 2 to 3), minSwrMarkerId = 1, samples = samples),
         )
 
-        // Tracking on moves M2 when M2 is active, leaving M1 untouched
+        // Tracking on M2 moves only M2, leaving M1 untouched
         assertEquals(
             mapOf(1 to 0, 2 to 2),
-            applyMinSwrTracking(mapOf(1 to 0, 2 to 3), activeMarkerId = 2, samples = samples, trackMinSwr = true),
+            applyMinSwrTracking(mapOf(1 to 0, 2 to 3), minSwrMarkerId = 2, samples = samples),
         )
 
-        // Fallback to smallest existing marker key if active id missing
+        // If tracked marker ID is absent, do NOT hijack another marker
         assertEquals(
-            mapOf(2 to 2),
-            applyMinSwrTracking(mapOf(2 to 0), activeMarkerId = 1, samples = samples, trackMinSwr = true),
+            mapOf(2 to 0),
+            applyMinSwrTracking(mapOf(2 to 0), minSwrMarkerId = 1, samples = samples),
         )
+
+        // Toggle moves tracking to active marker or turns it off when already tracking active marker
+        assertEquals(1, toggleMinSwrMarkerId(null, activeMarkerId = 1))
+        assertEquals(2, toggleMinSwrMarkerId(1, activeMarkerId = 2))
+        assertNull(toggleMinSwrMarkerId(2, activeMarkerId = 2))
 
         // Empty sample list resets to safe default
-        assertEquals(mapOf(1 to 0), applyMinSwrTracking(mapOf(1 to 5), 1, emptyList(), true))
+        assertEquals(mapOf(1 to 0), applyMinSwrTracking(mapOf(1 to 5), 1, emptyList()))
     }
 
     @Test
@@ -1347,7 +1371,7 @@ class SweepFileParserAndUiLogicTest {
 
     @Test
     fun `multi band status and condensed formatting classify ok partial high and pending`() {
-        assertEquals("1.25", formatSwrCompact(1.25))
+        assertEquals("1.3", formatSwrCompact(1.25))
         assertEquals("3.4", formatSwrCompact(3.42))
         assertEquals(">10", formatSwrCompact(12.3))
         assertEquals(">10", formatSwrCompact(Double.NaN))
@@ -1364,7 +1388,7 @@ class SweepFileParserAndUiLogicTest {
         val okEntry = MultiBandEntryResult(band20, okSweep, TinyDsp.analyzeAntennaCheck(okSweep.samples, 2.0)!!, 2.0)
         assertEquals(MultiBandStatus.OK, okEntry.status)
         assertEquals("OK" to MultiBandStatus.OK, formatMultiBandHeadline(okEntry))
-        assertEquals("1.22–1.67", formatMultiBandSubline(okEntry))
+        assertEquals("1.2–1.7", formatMultiBandSubline(okEntry))
 
         val partialSweep = S11SweepResult(
             true, 40.0, 5.0, band20.startHz, band20.stopHz,
@@ -1372,8 +1396,8 @@ class SweepFileParserAndUiLogicTest {
         )
         val partialEntry = MultiBandEntryResult(band20, partialSweep, TinyDsp.analyzeAntennaCheck(partialSweep.samples, 2.0)!!, 2.0)
         assertEquals(MultiBandStatus.PARTIAL, partialEntry.status)
-        assertEquals("1.22–3.0" to MultiBandStatus.PARTIAL, formatMultiBandHeadline(partialEntry))
-        assertEquals("min @ 14.2M", formatMultiBandSubline(partialEntry))
+        assertEquals("1.2–3.0" to MultiBandStatus.PARTIAL, formatMultiBandHeadline(partialEntry))
+        assertEquals("min @ 14.150M", formatMultiBandSubline(partialEntry))
 
         val highSweep = S11SweepResult(
             true, 40.0, 5.0, band20.startHz, band20.stopHz,
@@ -1382,7 +1406,71 @@ class SweepFileParserAndUiLogicTest {
         val highEntry = MultiBandEntryResult(band20, highSweep, TinyDsp.analyzeAntennaCheck(highSweep.samples, 2.0)!!, 2.0)
         assertEquals(MultiBandStatus.HIGH, highEntry.status)
         assertEquals("4.0" to MultiBandStatus.HIGH, formatMultiBandHeadline(highEntry))
-        assertEquals("min @ 14M", formatMultiBandSubline(highEntry))
+        assertEquals("min @ 14.000M", formatMultiBandSubline(highEntry))
+    }
+
+    @Test
+    fun `antenna chart plots reactance X on right axis with X=0 ref line and Prev X overlay`() {
+        val current = S11SweepResult(
+            true, 40.0, 5.0, 144_000_000L, 146_000_000L,
+            listOf(makeS11Point(144_000_000L, 0.2, -0.3), makeS11Point(146_000_000L, 0.2, 0.3)),
+        )
+        val previous = S11SweepResult(
+            true, 40.0, 5.0, 144_000_000L, 146_000_000L,
+            listOf(makeS11Point(144_000_000L, 0.1, -0.2), makeS11Point(146_000_000L, 0.1, 0.2)),
+        )
+        val data = buildAntennaChartData(
+            sweep = current,
+            analysis = TinyDsp.analyzeAntennaCheck(current.samples, 2.0),
+            showX = true,
+            showRl = false,
+            swrScaleMode = SwrScaleMode.MAX_6,
+            ohmScaleMode = ImpedanceScaleMode.AUTO,
+            dbScaleMode = DbScaleMode.AUTO,
+            colors = DarkVnaPalette,
+            previousSweep = previous,
+            showCompare = true,
+        )!!
+        val xSeries = data.series.first { it.label == "X" && !it.isReference }
+        assertEquals(AxisSide.RIGHT, xSeries.axis)
+        assertTrue(xSeries.includeZero)
+        assertTrue(data.series.any { it.label == "Prev X" && it.isReference && it.axis == AxisSide.RIGHT })
+        assertTrue(data.horizontalRefLines.any { it.label == "SWR 2" && it.axis == AxisSide.LEFT })
+        assertTrue(data.horizontalRefLines.any { it.label == "X=0" && it.value == 0.0 && it.axis == AxisSide.RIGHT })
+    }
+
+    @Test
+    fun `moveMarkerIfAllowed blocks locked min swr marker and clamps unlocked markers`() {
+        val markers = mapOf(1 to 5, 2 to 10)
+        assertNull(moveMarkerIfAllowed(markers, markerId = 1, index = 20, maxIndex = 50, lockedMarkerId = 1))
+        assertEquals(
+            mapOf(1 to 5, 2 to 20),
+            moveMarkerIfAllowed(markers, markerId = 2, index = 20, maxIndex = 50, lockedMarkerId = 1),
+        )
+        assertEquals(
+            mapOf(1 to 5, 2 to 50),
+            moveMarkerIfAllowed(markers, markerId = 2, index = 999, maxIndex = 50, lockedMarkerId = 1),
+        )
+        assertEquals(
+            mapOf(1 to 0, 2 to 10),
+            moveMarkerIfAllowed(markers, markerId = 1, index = -5, maxIndex = 50, lockedMarkerId = null),
+        )
+    }
+
+    @Test
+    fun `formatCompactRate handles null near-zero signed and high rates`() {
+        assertEquals("—", ThermalStability.formatCompactRate(null))
+        assertEquals("—", ThermalStability.formatCompactRate(Double.NaN))
+        assertEquals("+0.00", ThermalStability.formatCompactRate(-0.001))
+        assertEquals("+0.08", ThermalStability.formatCompactRate(0.08))
+        assertEquals("-0.42", ThermalStability.formatCompactRate(-0.42))
+        assertEquals("+12.3", ThermalStability.formatCompactRate(12.34))
+    }
+
+    @Test
+    fun `device tab exposes Device Info title`() {
+        assertEquals("Device Info", VnaTab.DEVICE.title)
+        assertEquals("Device", VnaTab.DEVICE.shortTitle)
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {
