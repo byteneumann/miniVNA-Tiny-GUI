@@ -46,7 +46,9 @@ class MiniVnaTinyClient(
             transport.flushRx(25L)
             transport.write(TinyProtocol.buildAsciiCommand(TinyProtocol.cmdGetFirmwareInfo()))
             val line = transport.readLine(5_000L)
-            FirmwareInfo(raw = line, isTiny = line.startsWith(TinyProtocol.FW_PREFIX))
+            val isTiny = line.startsWith(TinyProtocol.FW_PREFIX) ||
+                (transport.kind == "sim" && line == "SIMULATOR")
+            FirmwareInfo(raw = line, isTiny = isTiny)
         }
     }
 

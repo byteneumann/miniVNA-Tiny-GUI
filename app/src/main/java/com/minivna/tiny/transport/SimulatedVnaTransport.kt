@@ -54,6 +54,9 @@ class SimulatedVnaTransport : VnaTransport {
     var virtualDut: VirtualDut = VirtualDut.ANTENNA_145MHZ
 
     @Volatile
+    var dutOverride: VirtualDut? = null
+
+    @Volatile
     var calStandardOverride: SimCalStandard? = null
 
     @Volatile
@@ -150,7 +153,7 @@ class SimulatedVnaTransport : VnaTransport {
             when (cmd) {
                 "9" -> {
                     txBuffer.delete(0, firstCr + 1)
-                    pushRxBytes("FW Tiny V1.0 - SIMULATOR\r\n".toByteArray(Charsets.US_ASCII))
+                    pushRxBytes("SIMULATOR\r\n".toByteArray(Charsets.US_ASCII))
                 }
 
                 "8" -> {
@@ -205,7 +208,8 @@ class SimulatedVnaTransport : VnaTransport {
             else -> Unit
         }
         val z0 = Complex(50.0, 0.0)
-        return when (virtualDut) {
+        val activeDut = dutOverride ?: virtualDut
+        return when (activeDut) {
             VirtualDut.ANTENNA_145MHZ -> {
                 val f0 = 145_000_000.0
                 val bw = 9_500_000.0
@@ -298,7 +302,8 @@ class SimulatedVnaTransport : VnaTransport {
             SimCalStandard.ISO -> return Complex(1e-4, 0.0)
             else -> Unit
         }
-        return when (virtualDut) {
+        val activeDut = dutOverride ?: virtualDut
+        return when (activeDut) {
             VirtualDut.BPF_50MHZ -> {
                 val f0 = 50_000_000.0
                 val bw = 4_000_000.0
