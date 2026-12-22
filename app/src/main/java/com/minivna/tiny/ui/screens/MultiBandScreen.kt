@@ -311,29 +311,24 @@ private fun MultiBandCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            Text(
+                text = headline,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = headlineColor,
+                maxLines = 1,
+            )
+            if (subline.isNotEmpty()) {
                 Text(
-                    text = headline,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = subline,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
-                    color = headlineColor,
+                    color = colors.textPrimary.copy(alpha = 0.85f),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (subline.isNotEmpty()) {
-                    Text(
-                        text = subline,
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }

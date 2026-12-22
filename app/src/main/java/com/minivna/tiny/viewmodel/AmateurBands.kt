@@ -94,8 +94,7 @@ data class MultiBandEntryResult(
 
 fun formatSwrCompact(swr: Double): String = when {
     !swr.isFinite() || swr >= 10.0 -> ">10"
-    swr < 3.0 -> String.format(Locale.US, "%.2f", swr)
-    else -> String.format(Locale.US, "%.1f", swr)
+    else -> RfFormatters.formatSwr(swr)
 }
 
 fun formatMultiBandHeadline(
@@ -123,7 +122,7 @@ fun formatMultiBandSubline(result: MultiBandEntryResult?): String {
         MultiBandStatus.OK ->
             "${formatSwrCompact(result.analysis.minSwr)}–${formatSwrCompact(result.analysis.worstSwr)}"
         MultiBandStatus.PARTIAL, MultiBandStatus.HIGH ->
-            "min @ ${RfFormatters.formatFreqShort(result.analysis.minSwrFreqHz.toDouble())}"
+            "min @ ${RfFormatters.formatFreqCompact(result.analysis.minSwrFreqHz)}"
         MultiBandStatus.SCANNING, MultiBandStatus.PENDING -> ""
     }
 }

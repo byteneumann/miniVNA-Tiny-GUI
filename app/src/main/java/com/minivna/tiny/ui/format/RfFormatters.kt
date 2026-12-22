@@ -18,9 +18,9 @@ object RfFormatters {
         if (hz == null || !hz.isFinite()) return "—"
         val a = abs(hz)
         return when {
-            a >= 1e9 -> String.format(Locale.US, "%.4f GHz", hz / 1e9)
+            a >= 1e9 -> String.format(Locale.US, "%.3f GHz", hz / 1e9)
             a >= 1e6 -> String.format(Locale.US, "%.3f MHz", hz / 1e6)
-            a >= 1e3 -> String.format(Locale.US, "%.2f kHz", hz / 1e3)
+            a >= 1e3 -> String.format(Locale.US, "%.3f kHz", hz / 1e3)
             else -> "${hz.roundToLong()} Hz"
         }
     }
@@ -34,9 +34,9 @@ object RfFormatters {
         if (hz == null || !hz.isFinite()) return "—"
         val a = abs(hz)
         return when {
-            a >= 1e9 -> String.format(Locale.US, "%.4fG", hz / 1e9)
+            a >= 1e9 -> String.format(Locale.US, "%.3fG", hz / 1e9)
             a >= 1e6 -> String.format(Locale.US, "%.3fM", hz / 1e6)
-            a >= 1e3 -> String.format(Locale.US, "%.1fk", hz / 1e3)
+            a >= 1e3 -> String.format(Locale.US, "%.3fk", hz / 1e3)
             else -> "${hz.roundToLong()}Hz"
         }
     }
@@ -108,6 +108,8 @@ object RfFormatters {
 
     fun formatFixed(value: Double, decimals: Int = 2): String =
         if (value.isFinite()) String.format(Locale.US, "%.${decimals}f", value) else "—"
+
+    fun formatSwr(swr: Double): String = formatFixed(swr, 1)
 
     fun formatFloorMhz(hz: Long): String {
         val mhz = floor(hz / 1_000_000.0).toLong()

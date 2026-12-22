@@ -492,7 +492,7 @@ private fun RlcInfoPanel(
                 val crossing = res.xCrossings.firstOrNull()
                 InfoKeyValueRow(label = "Center Frequency", value = RfFormatters.formatFreq(res.fCenterHz))
                 InfoKeyValueRow(label = "Min Return Loss", value = "${RfFormatters.formatFixed(res.minRlDb, 2)} dB")
-                InfoKeyValueRow(label = "Min SWR", value = RfFormatters.formatFixed(res.minSwr, 2))
+                InfoKeyValueRow(label = "Min SWR", value = RfFormatters.formatSwr(res.minSwr))
                 InfoKeyValueRow(label = "−3 dB Bandwidth", value = RfFormatters.formatFreq(res.bwHz))
                 InfoKeyValueRow(
                     label = "Resonator Q",
