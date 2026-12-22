@@ -51,6 +51,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.byteneumann.minivnatinygui.R
+import com.minivna.tiny.dsp.CalibrationBlocks
 import com.minivna.tiny.storage.StorageMediaType
 import com.minivna.tiny.storage.StorageSettings
 import com.minivna.tiny.transport.VirtualDut
@@ -378,7 +379,7 @@ private fun TelemetryCalSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val s11CalText = state.s11Cal?.let {
-                "S11 Cal: ${RfFormatters.formatFreqShort(it.startHz.toDouble())}–${RfFormatters.formatFreqShort(it.stopHz.toDouble())}"
+                "S11 Cal: ${CalibrationBlocks.formatCoverageSummary(it.calibratedBlockIds(), it.startHz, it.stopHz)}"
             } ?: "S11: Not calibrated"
             val s11CalTone = when {
                 state.s11Cal != null && state.thermalStatus.s11CalTempWarning -> BadgeTone.ERR
@@ -394,7 +395,7 @@ private fun TelemetryCalSection(
                     .clickable { onNavigateCal() },
             )
             val s21CalText = state.s21Cal?.let {
-                "S21 Cal: ${RfFormatters.formatFreqShort(it.startHz.toDouble())}–${RfFormatters.formatFreqShort(it.stopHz.toDouble())}"
+                "S21 Cal: ${CalibrationBlocks.formatCoverageSummary(it.calibratedBlockIds(), it.startHz, it.stopHz)}"
             } ?: "S21: Not calibrated"
             val s21CalTone = when {
                 state.s21Cal != null && state.thermalStatus.s21CalTempWarning -> BadgeTone.ERR
@@ -488,7 +489,7 @@ private fun ThermalWarmupCard(
             status.tempC == null -> "Waiting for VNA readings"
             status.rateCPerMin != null -> String.format(
                 Locale.US,
-                "%.1f °C · dT %+.2f K/min",
+                "%.1f °C %+.2f K/min",
                 status.tempC,
                 status.rateCPerMin,
             )

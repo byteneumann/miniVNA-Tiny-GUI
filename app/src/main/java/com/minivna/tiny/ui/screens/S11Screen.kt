@@ -206,7 +206,7 @@ fun S11Screen(
         else state.s11Resonances.map { it.index }
     }
 
-    val sortedMarkerEntries = remember(state.s11Markers, samples, state.s11ActiveTraces, colors) {
+    val sortedMarkerEntries = remember(state.s11Markers, samples, state.s11ActiveTraces, state.s11MinSwrMarkerId, colors) {
         state.s11Markers.entries
             .sortedBy { it.key }
             .map { (id, idx) ->
@@ -214,12 +214,19 @@ fun S11Screen(
                 val pt = samples.getOrNull(idx)
                 val summary = formatS11SelectedValues(pt, state.s11ActiveTraces)
                 Triple(
-                    ChartMarker(id = id, index = idx, color = color, label = "M$id"),
+                    ChartMarker(
+                        id = id,
+                        index = idx,
+                        color = color,
+                        label = "M$id",
+                        draggable = id != state.s11MinSwrMarkerId,
+                    ),
                     MarkerDisplayEntry(
                         id = id,
                         color = color,
                         summaryText = if (pt != null) "${RfFormatters.formatFreqCompact(pt.frequencyHz)} $summary" else "—",
                         segments = formatS11SelectedSegments(pt, state.s11ActiveTraces, colors),
+                        isTrackingMinSwr = id == state.s11MinSwrMarkerId,
                     ),
                     pt,
                 )
@@ -513,7 +520,7 @@ fun S11Screen(
             extraActionLabel = "Min SWR",
             onExtraAction = onToggleTrackMinSwr,
             extraActionEnabled = true,
-            extraActionActive = state.s11TrackMinSwr,
+            extraActionActive = state.s11MinSwrMarkerId == state.s11ActiveMarkerId,
             statusBadgeText = when {
                 sweep?.calibrated == true && state.isZizlActive && s11CalWarn -> "SOL+ZIZL ΔT!"
                 sweep?.calibrated == true && state.isZizlActive -> "SOL+ZIZL"
@@ -801,7 +808,7 @@ fun formatS11SelectedSegments(
     return buildList {
         add(MarkerMetricSegment(RfFormatters.formatFreqCompact(pt.frequencyHz)))
         if (S11TraceKey.SWR in activeTraces) {
-            add(MarkerMetricSegment("SWR$hs${RfFormatters.formatFixed(pt.swr, 2)}", s11TraceColor(S11TraceKey.SWR, colors)))
+            add(MarkerMetricSegment("SWR$hs${RfFormatters.formatSwr(pt.swr)}", s11TraceColor(S11TraceKey.SWR, colors)))
         }
         if (S11TraceKey.RETURN_LOSS in activeTraces) {
             add(MarkerMetricSegment("RL$hs${RfFormatters.formatFixed(pt.returnLossDb, 1)}dB", s11TraceColor(S11TraceKey.RETURN_LOSS, colors)))
@@ -829,7 +836,7 @@ fun formatS11SelectedValues(pt: S11Point?, activeTraces: Set<S11TraceKey>): Stri
     if (activeTraces.isEmpty()) return "No trace"
     val hs = RfFormatters.HALF_SPACE
     val parts = buildList {
-        if (S11TraceKey.SWR in activeTraces) add("SWR$hs${RfFormatters.formatFixed(pt.swr, 2)}")
+        if (S11TraceKey.SWR in activeTraces) add("SWR$hs${RfFormatters.formatSwr(pt.swr)}")
         if (S11TraceKey.RETURN_LOSS in activeTraces) add("RL$hs${RfFormatters.formatFixed(pt.returnLossDb, 1)}dB")
         if (S11TraceKey.R in activeTraces) add("R$hs${RfFormatters.formatFixed(pt.r, 1)}Ω")
         if (S11TraceKey.X in activeTraces) add("X$hs${RfFormatters.formatSigned(pt.x, 1)}Ω")
@@ -844,7 +851,7 @@ fun formatS11MarkerLine(label: String, s: S11Point?): String {
     if (s == null) return "$label: —"
     val xSign = if (s.x >= 0.0) "+" else ""
     return "$label: ${RfFormatters.formatFreq(s.frequencyHz)} | RL ${RfFormatters.formatFixed(s.returnLossDb, 2)} dB | " +
-        "SWR ${RfFormatters.formatFixed(s.swr, 2)} | Z=${RfFormatters.formatFixed(s.r, 1)}$xSign${RfFormatters.formatFixed(s.x, 1)}j Ω"
+        "SWR ${RfFormatters.formatSwr(s.swr)} | Z=${RfFormatters.formatFixed(s.r, 1)}$xSign${RfFormatters.formatFixed(s.x, 1)}j Ω"
 }
 
 private fun buildPreviewS11State(

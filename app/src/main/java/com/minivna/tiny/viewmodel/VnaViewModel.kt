@@ -13,14 +13,18 @@ import androidx.lifecycle.viewModelScope
 import com.minivna.tiny.client.MiniVnaTinyClient
 import com.minivna.tiny.dsp.AntennaCheckAnalysis
 import com.minivna.tiny.dsp.CableAnalysisResult
+import com.minivna.tiny.dsp.CalScopeMode
+import com.minivna.tiny.dsp.CalibrationBlocks
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.ComponentResonanceAnalysis
 import com.minivna.tiny.dsp.DspConfig
 import com.minivna.tiny.dsp.FilterMode
 import com.minivna.tiny.dsp.ResonancePoint
 import com.minivna.tiny.dsp.RlcPointAnalysis
+import com.minivna.tiny.dsp.S11BlockStandardInput
 import com.minivna.tiny.dsp.S11Calibration
 import com.minivna.tiny.dsp.S11SweepResult
+import com.minivna.tiny.dsp.S21BlockStandardInput
 import com.minivna.tiny.dsp.S21Calibration
 import com.minivna.tiny.dsp.S21FilterAnalysis
 import com.minivna.tiny.dsp.S21SweepResult
@@ -35,6 +39,8 @@ import com.minivna.tiny.storage.CalibrationStorage
 import com.minivna.tiny.storage.DEFAULT_GEN_PRESETS
 import com.minivna.tiny.storage.ImportedSweep
 import com.minivna.tiny.storage.RawCalSet
+import com.minivna.tiny.storage.S11BlockRawCal
+import com.minivna.tiny.storage.S21BlockRawCal
 import com.minivna.tiny.storage.StorageMediaType
 import com.minivna.tiny.storage.StorageSettings
 import com.minivna.tiny.storage.SweepFileParser
@@ -55,6 +61,7 @@ import com.minivna.tiny.ui.format.RfFormatters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +76,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class VnaTab(val shortTitle: String, val title: String) {
-    DEVICE("Device", "Device"),
+    DEVICE("Device", "Device Info"),
     S11("S11", "S11 Reflection"),
     S21("S21", "S21 Transmission"),
     CALIBRATION("Cal", "Calibration"),
@@ -78,11 +85,6 @@ enum class VnaTab(val shortTitle: String, val title: String) {
     GENERATOR("Gen", "CW Generator"),
     ANTENNA_CHECK("Ant", "Antenna Check"),
     MULTIBAND("Bands", "Multi-Band"),
-}
-
-enum class AntennaSwrDisplayMode(val label: String) {
-    WORST("Worst"),
-    MARKER("Marker"),
 }
 
 enum class ConnectionKind {
@@ -165,13 +167,16 @@ data class VnaUiState(
     val s21CalPendingApply: Boolean = false,
     val calS11StartMhz: String = "1",
     val calS11StopMhz: String = "3000",
-    val calS11Steps: String = "1000",
-    val calS11Overscans: String = "2",
+    val calS11Steps: String = CalibrationBlocks.DEFAULT_POINTS_PER_BLOCK.toString(),
+    val calS11Overscans: String = CalibrationBlocks.DEFAULT_OVERSCANS.toString(),
+    val calS11SelectedBlockIds: Set<String> = CalibrationBlocks.ALL_IDS,
     val calS21StartMhz: String = "1",
     val calS21StopMhz: String = "3000",
-    val calS21Steps: String = "1000",
-    val calS21Overscans: String = "2",
-    val autoCalStatus: String = "Ready once S11 Open, Short, and Load (100–200 MHz) are captured.",
+    val calS21Steps: String = CalibrationBlocks.DEFAULT_POINTS_PER_BLOCK.toString(),
+    val calS21Overscans: String = CalibrationBlocks.DEFAULT_OVERSCANS.toString(),
+    val calS21SelectedBlockIds: Set<String> = CalibrationBlocks.ALL_IDS,
+    val calActiveStandardLabel: String? = null,
+    val autoCalStatus: String = "Ready once S11 SOL for VHF (100–300 MHz) is captured.",
     val isAutoCalRunning: Boolean = false,
 
     // S11 (HF 1–40 MHz default)
@@ -190,7 +195,7 @@ data class VnaUiState(
     val s11OhmScaleMode: ImpedanceScaleMode = ImpedanceScaleMode.AUTO,
     val s11Markers: Map<Int, Int> = mapOf(1 to 0),
     val s11ActiveMarkerId: Int = 1,
-    val s11TrackMinSwr: Boolean = false,
+    val s11MinSwrMarkerId: Int? = null,
 
     // S21 (HF 1–40 MHz default)
     val s21StartMhz: String = "1",
@@ -258,11 +263,11 @@ data class VnaUiState(
     val antennaShowCompare: Boolean = false,
     val antennaAnalysis: AntennaCheckAnalysis? = null,
     val antennaSwrScaleMode: SwrScaleMode = SwrScaleMode.MAX_6,
-    val antennaSwrDisplayMode: AntennaSwrDisplayMode = AntennaSwrDisplayMode.WORST,
+    val antennaShowX: Boolean = true,
     val antennaShowRl: Boolean = false,
     val antennaMarkers: Map<Int, Int> = mapOf(1 to 0),
     val antennaActiveMarkerId: Int = 1,
-    val antennaTrackMinSwr: Boolean = true,
+    val antennaMinSwrMarkerId: Int? = 1,
 
     // Multi-Band SWR summary
     val multiBandSelectedIds: Set<String> = AmateurBands.DEFAULT_MULTIBAND_IDS,
@@ -304,6 +309,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
     private var lastAntennaRaw: RawScanBlock? = null
     private var stashedNonSimRawCal: RawCalSet? = null
     private var simRawCal: RawCalSet = RawCalSet()
+    private var appliedRawCal: RawCalSet = RawCalSet()
 
     init {
         val savedS11Traces = appPrefs.loadS11TraceNames()?.mapNotNull { name ->
@@ -350,7 +356,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 s11OhmScaleMode = savedS11OhmScale ?: it.s11OhmScaleMode,
                 s21OhmScaleMode = savedS21OhmScale ?: it.s21OhmScaleMode,
                 showResonanceMarkers = savedResonances ?: it.showResonanceMarkers,
-                s11TrackMinSwr = savedS11TrackMinSwr ?: it.s11TrackMinSwr,
+                s11MinSwrMarkerId = if (savedS11TrackMinSwr == true) 1 else null,
                 multiBandSelectedIds = savedMultiBandIds ?: it.multiBandSelectedIds,
                 cableMode = savedCableMode ?: it.cableMode,
                 cableVf = savedCableVf ?: it.cableVf,
@@ -375,6 +381,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 val s11Cal = buildS11CalOrNull(profile.rawCal, profile.dspConfig)
                 val s21Cal = buildS21CalOrNull(profile.rawCal, profile.dspConfig)
+                appliedRawCal = profile.rawCal
                 _uiState.update {
                     it.copy(
                         dspConfig = profile.dspConfig,
@@ -732,6 +739,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                     simRawCal = currentSimOnly
                 }
                 val activeSimRaw = simRawCal
+                appliedRawCal = activeSimRaw
                 val cfg = _uiState.value.dspConfig
                 val simS11Cal = buildS11CalOrNull(activeSimRaw, cfg)
                 val simS21Cal = buildS21CalOrNull(activeSimRaw, cfg)
@@ -795,6 +803,9 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
         val cfg = _uiState.value.dspConfig
+        if (wasSim) {
+            appliedRawCal = restoredRaw ?: RawCalSet()
+        }
         val restoredS11Cal = restoredRaw?.let { buildS11CalOrNull(it, cfg) }
         val restoredS21Cal = restoredRaw?.let { buildS21CalOrNull(it, cfg) }
         _uiState.update {
@@ -816,6 +827,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 continuousTarget = null,
                 isMultiBandRunning = false,
                 multiBandScanningBandId = null,
+                calActiveStandardLabel = null,
                 genActive = false,
                 genActiveFreqHz = null,
                 sweepProgressPct = 0f,
@@ -918,39 +930,24 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun purgeNonUsbCalibration() {
         val st = _uiState.value
-        val dropped = mutableListOf<String>()
-        val open = st.rawCal.open?.takeIf { it.source == "usb" } ?: run {
-            if (st.rawCal.open != null) dropped.add("open")
-            null
+        val filtered = st.rawCal.filterSource("usb")
+        val droppedRaw = filtered != st.rawCal
+        val s11Cal = if (droppedRaw) {
+            buildS11CalOrNull(filtered, st.dspConfig)
+        } else {
+            st.s11Cal?.takeIf { it.source == "usb" }
         }
-        val short = st.rawCal.short?.takeIf { it.source == "usb" } ?: run {
-            if (st.rawCal.short != null) dropped.add("short")
-            null
+        val s21Cal = if (droppedRaw) {
+            buildS21CalOrNull(filtered, st.dspConfig)
+        } else {
+            st.s21Cal?.takeIf { it.source == "usb" }
         }
-        val load = st.rawCal.load?.takeIf { it.source == "usb" } ?: run {
-            if (st.rawCal.load != null) dropped.add("load")
-            null
-        }
-        val topen = st.rawCal.topen?.takeIf { it.source == "usb" } ?: run {
-            if (st.rawCal.topen != null) dropped.add("topen")
-            null
-        }
-        val loop = st.rawCal.loop?.takeIf { it.source == "usb" } ?: run {
-            if (st.rawCal.loop != null) dropped.add("loop")
-            null
-        }
-        val s11Cal = st.s11Cal?.takeIf { it.source == "usb" } ?: run {
-            if (st.s11Cal != null) dropped.add("S11 cal")
-            null
-        }
-        val s21Cal = st.s21Cal?.takeIf { it.source == "usb" } ?: run {
-            if (st.s21Cal != null) dropped.add("S21 cal")
-            null
-        }
-        if (dropped.isNotEmpty()) {
+        val droppedCal = (st.s11Cal != null && s11Cal == null) || (st.s21Cal != null && s21Cal == null)
+        if (droppedRaw || droppedCal) {
+            appliedRawCal = filtered
             _uiState.update {
                 it.copy(
-                    rawCal = RawCalSet(open, short, load, topen, loop),
+                    rawCal = filtered,
                     s11Cal = s11Cal,
                     s21Cal = s21Cal,
                     thermalStatus = evaluateThermalStatus(s11Cal, s21Cal, it.thermalHistory),
@@ -961,23 +958,51 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             appendWireLog(
                 WireLogDir.SYS,
                 0,
-                "Discarded simulator/untagged calibration data for real device: ${dropped.joinToString(", ")}. Re-run calibration.",
+                "Discarded simulator/untagged calibration data for real device. Re-run calibration.",
             )
             saveProfileAsync()
         }
     }
 
-    private fun buildS11CalOrNull(rawCal: RawCalSet, cfg: DspConfig): S11Calibration? {
-        val o = rawCal.open ?: return null
-        val s = rawCal.short ?: return null
-        val l = rawCal.load ?: return null
-        return TinyDsp.buildS11CalibrationPoints(o, s, l, cfg)
+    private fun buildS11CalOrNull(rawCal: RawCalSet, cfg: DspConfig): S11Calibration? = when (rawCal.s11Mode) {
+        CalScopeMode.BLOCKS -> {
+            val inputs = CalibrationBlocks.ALL.mapNotNull { def ->
+                val blk = rawCal.s11Blocks[def.id] ?: return@mapNotNull null
+                if (!blk.isComplete()) return@mapNotNull null
+                S11BlockStandardInput(
+                    blockId = def.id,
+                    open = blk.open!!,
+                    short = blk.short!!,
+                    load = blk.load!!,
+                )
+            }
+            TinyDsp.buildS11CalibrationFromBlocks(inputs, cfg)
+        }
+        CalScopeMode.CUSTOM -> {
+            val custom = rawCal.s11Custom
+            if (!custom.isComplete()) null
+            else TinyDsp.buildS11CalibrationPoints(custom.open!!, custom.short!!, custom.load!!, cfg)
+        }
     }
 
-    private fun buildS21CalOrNull(rawCal: RawCalSet, cfg: DspConfig): S21Calibration? {
-        val to = rawCal.topen ?: return null
-        val lp = rawCal.loop ?: return null
-        return TinyDsp.buildS21CalibrationPoints(to, lp, cfg)
+    private fun buildS21CalOrNull(rawCal: RawCalSet, cfg: DspConfig): S21Calibration? = when (rawCal.s21Mode) {
+        CalScopeMode.BLOCKS -> {
+            val inputs = CalibrationBlocks.ALL.mapNotNull { def ->
+                val blk = rawCal.s21Blocks[def.id] ?: return@mapNotNull null
+                if (!blk.isComplete()) return@mapNotNull null
+                S21BlockStandardInput(
+                    blockId = def.id,
+                    topen = blk.topen!!,
+                    loop = blk.loop!!,
+                )
+            }
+            TinyDsp.buildS21CalibrationFromBlocks(inputs, cfg)
+        }
+        CalScopeMode.CUSTOM -> {
+            val custom = rawCal.s21Custom
+            if (!custom.isComplete()) null
+            else TinyDsp.buildS21CalibrationPoints(custom.topen!!, custom.loop!!, cfg)
+        }
     }
 
     private fun rebuildCalibrationsAndRecompute(
@@ -989,6 +1014,16 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         val shouldApplyS21 = forceApplyS21 || (!st.s21CalPendingApply && st.s21Cal != null)
         val s11Cal = if (shouldApplyS11) buildS11CalOrNull(st.rawCal, st.dspConfig) else st.s11Cal
         val s21Cal = if (shouldApplyS21) buildS21CalOrNull(st.rawCal, st.dspConfig) else st.s21Cal
+        if (shouldApplyS11 || shouldApplyS21) {
+            appliedRawCal = appliedRawCal.copy(
+                s11Mode = if (shouldApplyS11) st.rawCal.s11Mode else appliedRawCal.s11Mode,
+                s11Blocks = if (shouldApplyS11) st.rawCal.s11Blocks else appliedRawCal.s11Blocks,
+                s11Custom = if (shouldApplyS11) st.rawCal.s11Custom else appliedRawCal.s11Custom,
+                s21Mode = if (shouldApplyS21) st.rawCal.s21Mode else appliedRawCal.s21Mode,
+                s21Blocks = if (shouldApplyS21) st.rawCal.s21Blocks else appliedRawCal.s21Blocks,
+                s21Custom = if (shouldApplyS21) st.rawCal.s21Custom else appliedRawCal.s21Custom,
+            )
+        }
         _uiState.update {
             it.copy(
                 s11Cal = s11Cal,
@@ -1042,12 +1077,12 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update {
             val nextS11Markers = if (s11Sweep != null) {
-                applyMinSwrTracking(it.s11Markers, it.s11ActiveMarkerId, s11Sweep.samples, it.s11TrackMinSwr)
+                applyMinSwrTracking(it.s11Markers, it.s11MinSwrMarkerId, s11Sweep.samples)
             } else {
                 it.s11Markers
             }
             val nextAntMarkers = if (antSweep != null) {
-                applyMinSwrTracking(it.antennaMarkers, it.antennaActiveMarkerId, antSweep.samples, it.antennaTrackMinSwr)
+                applyMinSwrTracking(it.antennaMarkers, it.antennaMinSwrMarkerId, antSweep.samples)
             } else {
                 it.antennaMarkers
             }
@@ -1272,10 +1307,16 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
     fun moveS11Marker(markerId: Int, index: Int) {
         _uiState.update { st ->
             val maxIdx = ((st.s11Sweep?.samples?.size ?: 1) - 1).coerceAtLeast(0)
-            val clamped = index.coerceIn(0, maxIdx)
+            val updatedMarkers = moveMarkerIfAllowed(
+                markers = st.s11Markers,
+                markerId = markerId,
+                index = index,
+                maxIndex = maxIdx,
+                lockedMarkerId = st.s11MinSwrMarkerId,
+            ) ?: return@update st
             val id = markerId.coerceIn(1, 4)
             st.copy(
-                s11Markers = st.s11Markers + (id to clamped),
+                s11Markers = updatedMarkers,
                 s11ActiveMarkerId = id,
             )
         }
@@ -1308,6 +1349,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeS11Marker(markerId: Int) {
+        var clearedTracking = false
         _uiState.update { st ->
             if (st.s11Markers.size <= 1) return@update st
             val remaining = st.s11Markers - markerId
@@ -1316,25 +1358,38 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 st.s11ActiveMarkerId
             }
-            st.copy(s11Markers = remaining, s11ActiveMarkerId = nextActive)
+            val nextMinSwrId = if (st.s11MinSwrMarkerId == markerId) {
+                clearedTracking = true
+                null
+            } else {
+                st.s11MinSwrMarkerId
+            }
+            st.copy(
+                s11Markers = remaining,
+                s11ActiveMarkerId = nextActive,
+                s11MinSwrMarkerId = nextMinSwrId,
+            )
         }
+        if (clearedTracking) appPrefs.saveS11TrackMinSwr(false)
     }
 
     fun toggleS11TrackMinSwr() {
-        val next = !_uiState.value.s11TrackMinSwr
-        appPrefs.saveS11TrackMinSwr(next)
+        var nextTrackedId: Int? = null
         _uiState.update { st ->
+            val nextId = toggleMinSwrMarkerId(st.s11MinSwrMarkerId, st.s11ActiveMarkerId)
+            nextTrackedId = nextId
             val samples = st.s11Sweep?.samples.orEmpty()
-            val updatedMarkers = if (next && samples.isNotEmpty()) {
-                applyMinSwrTracking(st.s11Markers, st.s11ActiveMarkerId, samples, true)
+            val updatedMarkers = if (nextId != null && samples.isNotEmpty()) {
+                applyMinSwrTracking(st.s11Markers, nextId, samples)
             } else {
                 st.s11Markers
             }
             st.copy(
-                s11TrackMinSwr = next,
+                s11MinSwrMarkerId = nextId,
                 s11Markers = updatedMarkers,
             )
         }
+        appPrefs.saveS11TrackMinSwr(nextTrackedId != null)
     }
 
     fun toggleS11Compare() {
@@ -1368,7 +1423,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             val sweep = applyZizlToSweep(baseSweep, curState)
             val resonances = TinyDsp.detectS11Resonances(sweep.samples)
             _uiState.update { cur ->
-                val markers = applyMinSwrTracking(cur.s11Markers, cur.s11ActiveMarkerId, sweep.samples, cur.s11TrackMinSwr)
+                val markers = applyMinSwrTracking(cur.s11Markers, cur.s11MinSwrMarkerId, sweep.samples)
                 val activeIdx = (markers[cur.s11ActiveMarkerId] ?: markers.values.firstOrNull())
                     ?.takeIf { it in sweep.samples.indices }
                 cur.copy(
@@ -1412,7 +1467,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                     val sweep = applyZizlToSweep(baseSweep, curState)
                     val resonances = TinyDsp.detectS11Resonances(sweep.samples)
                     _uiState.update { cur ->
-                        val markers = applyMinSwrTracking(cur.s11Markers, cur.s11ActiveMarkerId, sweep.samples, cur.s11TrackMinSwr)
+                        val markers = applyMinSwrTracking(cur.s11Markers, cur.s11MinSwrMarkerId, sweep.samples)
                         val activeIdx = (markers[cur.s11ActiveMarkerId] ?: markers.values.firstOrNull())
                             ?.takeIf { it in sweep.samples.indices }
                         cur.copy(
@@ -1441,6 +1496,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                 continuousTarget = null,
                 isMultiBandRunning = false,
                 multiBandScanningBandId = null,
+                calActiveStandardLabel = null,
                 isScanning = false,
                 sweepProgressPct = 0f,
                 sweepProgressLabel = "Stopped",
@@ -1640,12 +1696,24 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setAntennaSwrDisplayMode(mode: AntennaSwrDisplayMode) {
-        _uiState.update { it.copy(antennaSwrDisplayMode = mode) }
+    fun toggleAntennaShowX() {
+        _uiState.update { st ->
+            val next = !st.antennaShowX
+            st.copy(
+                antennaShowX = next,
+                antennaShowRl = if (next) false else st.antennaShowRl,
+            )
+        }
     }
 
     fun toggleAntennaShowRl() {
-        _uiState.update { it.copy(antennaShowRl = !it.antennaShowRl) }
+        _uiState.update { st ->
+            val next = !st.antennaShowRl
+            st.copy(
+                antennaShowRl = next,
+                antennaShowX = if (next) false else st.antennaShowX,
+            )
+        }
     }
 
     fun cycleAntennaSwrScale() {
@@ -1666,14 +1734,14 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAntennaTrackMinSwr() {
         _uiState.update { st ->
-            val next = !st.antennaTrackMinSwr
+            val nextId = toggleMinSwrMarkerId(st.antennaMinSwrMarkerId, st.antennaActiveMarkerId)
             val samples = st.antennaSweep?.samples.orEmpty()
-            val updatedMarkers = if (next && samples.isNotEmpty()) {
-                applyMinSwrTracking(st.antennaMarkers, st.antennaActiveMarkerId, samples, true)
+            val updatedMarkers = if (nextId != null && samples.isNotEmpty()) {
+                applyMinSwrTracking(st.antennaMarkers, nextId, samples)
             } else {
                 st.antennaMarkers
             }
-            st.copy(antennaTrackMinSwr = next, antennaMarkers = updatedMarkers)
+            st.copy(antennaMinSwrMarkerId = nextId, antennaMarkers = updatedMarkers)
         }
     }
 
@@ -1695,10 +1763,16 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
     fun moveAntennaMarker(markerId: Int, index: Int) {
         _uiState.update { st ->
             val maxIdx = ((st.antennaSweep?.samples?.size ?: 1) - 1).coerceAtLeast(0)
-            val clamped = index.coerceIn(0, maxIdx)
+            val updatedMarkers = moveMarkerIfAllowed(
+                markers = st.antennaMarkers,
+                markerId = markerId,
+                index = index,
+                maxIndex = maxIdx,
+                lockedMarkerId = st.antennaMinSwrMarkerId,
+            ) ?: return@update st
             val id = markerId.coerceIn(1, 4)
             st.copy(
-                antennaMarkers = st.antennaMarkers + (id to clamped),
+                antennaMarkers = updatedMarkers,
                 antennaActiveMarkerId = id,
             )
         }
@@ -1724,7 +1798,11 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 st.antennaActiveMarkerId
             }
-            st.copy(antennaMarkers = remaining, antennaActiveMarkerId = nextActive)
+            st.copy(
+                antennaMarkers = remaining,
+                antennaActiveMarkerId = nextActive,
+                antennaMinSwrMarkerId = if (st.antennaMinSwrMarkerId == markerId) null else st.antennaMinSwrMarkerId,
+            )
         }
     }
 
@@ -1749,9 +1827,8 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { cur ->
                 val markers = applyMinSwrTracking(
                     cur.antennaMarkers,
-                    cur.antennaActiveMarkerId,
+                    cur.antennaMinSwrMarkerId,
                     sweep.samples,
-                    cur.antennaTrackMinSwr,
                 )
                 cur.copy(
                     antennaPreviousSweep = cur.antennaSweep ?: cur.antennaPreviousSweep,
@@ -1794,9 +1871,8 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { cur ->
                         val markers = applyMinSwrTracking(
                             cur.antennaMarkers,
-                            cur.antennaActiveMarkerId,
+                            cur.antennaMinSwrMarkerId,
                             sweep.samples,
-                            cur.antennaTrackMinSwr,
                         )
                         cur.copy(
                             antennaPreviousSweep = cur.antennaPreviousSweep ?: cur.antennaSweep,
@@ -1928,9 +2004,8 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
             if (result != null) {
                 val markers = applyMinSwrTracking(
                     markers = mapOf(1 to result.analysis.minSwrIndex),
-                    activeMarkerId = 1,
+                    minSwrMarkerId = cur.antennaMinSwrMarkerId,
                     samples = result.sweep.samples,
-                    trackMinSwr = cur.antennaTrackMinSwr,
                 )
                 cur.copy(
                     antennaBandId = band.id,
@@ -2007,88 +2082,368 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setCalS11ScopeMode(mode: CalScopeMode) {
+        _uiState.update { st ->
+            if (st.rawCal.s11Mode == mode) return@update st
+            val nextRaw = st.rawCal.copy(s11Mode = mode)
+            st.copy(
+                rawCal = nextRaw,
+                s11CalPendingApply = nextRaw.canApplyS11() || st.s11Cal != null,
+            )
+        }
+        saveProfileAsync()
+    }
+
+    fun setCalS21ScopeMode(mode: CalScopeMode) {
+        _uiState.update { st ->
+            if (st.rawCal.s21Mode == mode) return@update st
+            val nextRaw = st.rawCal.copy(s21Mode = mode)
+            st.copy(
+                rawCal = nextRaw,
+                s21CalPendingApply = nextRaw.canApplyS21() || st.s21Cal != null,
+            )
+        }
+        saveProfileAsync()
+    }
+
+    fun toggleCalS11Block(blockId: String) {
+        if (CalibrationBlocks.findById(blockId) == null) return
+        _uiState.update { st ->
+            val next = if (blockId in st.calS11SelectedBlockIds) {
+                st.calS11SelectedBlockIds - blockId
+            } else {
+                st.calS11SelectedBlockIds + blockId
+            }
+            st.copy(calS11SelectedBlockIds = next)
+        }
+    }
+
+    fun toggleCalS21Block(blockId: String) {
+        if (CalibrationBlocks.findById(blockId) == null) return
+        _uiState.update { st ->
+            val next = if (blockId in st.calS21SelectedBlockIds) {
+                st.calS21SelectedBlockIds - blockId
+            } else {
+                st.calS21SelectedBlockIds + blockId
+            }
+            st.copy(calS21SelectedBlockIds = next)
+        }
+    }
+
+    private suspend fun executeRawCalBlockScan(
+        c: MiniVnaTinyClient,
+        mode: ScanMode,
+        startHz: Long,
+        stopHz: Long,
+        numSamples: Int,
+        overscans: Int,
+        parkAfterScan: Boolean,
+        batchIndex: Int,
+        batchCount: Int,
+        labelPrefix: String,
+    ): RawScanBlock {
+        val clampedSteps = numSamples.coerceIn(2, TinyProtocol.SAFE_MAX_SAMPLES)
+        val clampedOverscans = overscans.coerceIn(1, 16)
+        val raw = c.scan(
+            mode = mode,
+            startHz = startHz,
+            stopHz = stopHz,
+            numSamples = clampedSteps,
+            overscans = clampedOverscans,
+            freqCorrection = _uiState.value.dspConfig.freqCorrection,
+            parkAfterScan = parkAfterScan,
+        ) { pct, pass, total ->
+            val blockFrac = (pct / 100.0).toFloat().coerceIn(0f, 1f)
+            val overall = if (batchCount > 0) {
+                ((batchIndex.toFloat() + blockFrac) / batchCount.toFloat()).coerceIn(0f, 1f)
+            } else {
+                blockFrac
+            }
+            _uiState.update {
+                it.copy(
+                    sweepProgressPct = overall,
+                    sweepProgressLabel = "$labelPrefix · $pass/$total (${pct.roundToInt()}%)",
+                )
+            }
+        }
+        if (raw.tempC.isFinite()) {
+            recordTemperatureSample(raw.tempC)
+        }
+        _uiState.update { it.copy(supplyV = raw.supplyV ?: it.supplyV) }
+        return raw
+    }
+
     fun captureS11Standard(kind: String) {
         val c = requireConnectedClient() ?: return
+        val label = when (kind) {
+            "short" -> "Short"
+            "open" -> "Open"
+            "load" -> "50Ω Load"
+            else -> return
+        }
+        val stdOverride = when (kind) {
+            "open" -> SimCalStandard.OPEN
+            "short" -> SimCalStandard.SHORT
+            "load" -> SimCalStandard.LOAD
+            else -> null
+        }
         activeSweepJob?.cancel()
         activeSweepJob = viewModelScope.launch {
             val st = _uiState.value
             val sim = transport as? SimulatedVnaTransport
-            val raw = try {
-                sim?.calStandardOverride = when (kind) {
-                    "open" -> SimCalStandard.OPEN
-                    "short" -> SimCalStandard.SHORT
-                    "load" -> SimCalStandard.LOAD
-                    else -> null
+            if (st.rawCal.s11Mode == CalScopeMode.CUSTOM) {
+                val raw = try {
+                    sim?.calStandardOverride = stdOverride
+                    executeSingleScan(
+                        c = c,
+                        mode = ScanMode.S11,
+                        startMhzStr = st.calS11StartMhz,
+                        stopMhzStr = st.calS11StopMhz,
+                        stepsStr = st.calS11Steps,
+                        overscansStr = st.calS11Overscans,
+                    )
+                } finally {
+                    sim?.calStandardOverride = null
+                } ?: return@launch
+                _uiState.update { cur ->
+                    val updatedCustom = when (kind) {
+                        "open" -> cur.rawCal.s11Custom.copy(open = raw)
+                        "short" -> cur.rawCal.s11Custom.copy(short = raw)
+                        "load" -> cur.rawCal.s11Custom.copy(load = raw)
+                        else -> cur.rawCal.s11Custom
+                    }
+                    cur.copy(rawCal = cur.rawCal.copy(s11Custom = updatedCustom), s11CalPendingApply = true)
                 }
-                executeSingleScan(
-                    c = c,
-                    mode = ScanMode.S11,
-                    startMhzStr = st.calS11StartMhz,
-                    stopMhzStr = st.calS11StopMhz,
-                    stepsStr = st.calS11Steps,
-                    overscansStr = st.calS11Overscans,
+                saveProfileAsync()
+                postLog("Captured S11 $label standard (custom range)")
+                return@launch
+            }
+
+            val targets = CalibrationBlocks.orderedSelected(st.calS11SelectedBlockIds)
+            if (targets.isEmpty()) {
+                postLog("Select at least one calibration block first.", isError = true)
+                return@launch
+            }
+            val ptsPerBlock = st.calS11Steps.toIntOrNull()?.coerceIn(2, TinyProtocol.SAFE_MAX_SAMPLES)
+                ?: CalibrationBlocks.DEFAULT_POINTS_PER_BLOCK
+            val overscans = st.calS11Overscans.toIntOrNull()?.coerceIn(1, 16)
+                ?: CalibrationBlocks.DEFAULT_OVERSCANS
+
+            _uiState.update {
+                it.copy(
+                    isScanning = true,
+                    sweepProgressPct = 0f,
+                    calActiveStandardLabel = "$label 1/${targets.size} · ${targets.first().label} (${targets.first().rangeLabel})",
+                    sweepProgressLabel = "$label 1/${targets.size}",
                 )
+            }
+            var parkedFinal = false
+            var completed = 0
+            try {
+                sim?.calStandardOverride = stdOverride
+                targets.forEachIndexed { idx, block ->
+                    val blockLabel = "$label ${idx + 1}/${targets.size} · ${block.label} (${block.rangeLabel})"
+                    _uiState.update {
+                        it.copy(
+                            calActiveStandardLabel = blockLabel,
+                            sweepProgressLabel = blockLabel,
+                        )
+                    }
+                    val isLast = idx == targets.lastIndex
+                    val raw = executeRawCalBlockScan(
+                        c = c,
+                        mode = ScanMode.S11,
+                        startHz = block.startHz,
+                        stopHz = block.stopHz,
+                        numSamples = ptsPerBlock,
+                        overscans = overscans,
+                        parkAfterScan = isLast,
+                        batchIndex = idx,
+                        batchCount = targets.size,
+                        labelPrefix = "$label ${idx + 1}/${targets.size} ${block.shortLabel}",
+                    )
+                    if (isLast) parkedFinal = true
+                    completed++
+                    _uiState.update { cur ->
+                        val prev = cur.rawCal.s11Blocks[block.id] ?: S11BlockRawCal()
+                        val updatedBlock = when (kind) {
+                            "open" -> prev.copy(open = raw)
+                            "short" -> prev.copy(short = raw)
+                            "load" -> prev.copy(load = raw)
+                            else -> prev
+                        }
+                        cur.copy(
+                            rawCal = cur.rawCal.copy(s11Blocks = cur.rawCal.s11Blocks + (block.id to updatedBlock)),
+                            s11CalPendingApply = true,
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(sweepProgressPct = 1f, sweepProgressLabel = "Done")
+                }
+                postLog("Captured S11 $label ($completed/${targets.size} blocks)")
+            } catch (ce: CancellationException) {
+                _uiState.update {
+                    it.copy(sweepProgressPct = 0f, sweepProgressLabel = "Stopped")
+                }
+                if (completed > 0) {
+                    postLog("Stopped S11 $label after $completed/${targets.size} blocks (saved).")
+                }
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(sweepProgressPct = 0f, sweepProgressLabel = "Error")
+                }
+                appendWireLog(WireLogDir.ERR, 0, t.message ?: "Calibration scan error")
             } finally {
                 sim?.calStandardOverride = null
-            } ?: return@launch
-            _uiState.update { cur ->
-                val updated = when (kind) {
-                    "open" -> cur.rawCal.copy(open = raw)
-                    "short" -> cur.rawCal.copy(short = raw)
-                    "load" -> cur.rawCal.copy(load = raw)
-                    else -> cur.rawCal
+                if (!parkedFinal && transport?.isConnected == true) {
+                    withContext(NonCancellable) {
+                        runCatching { c.stopGenerator() }
+                    }
                 }
-                cur.copy(rawCal = updated, s11CalPendingApply = true)
+                _uiState.update {
+                    it.copy(isScanning = false, calActiveStandardLabel = null)
+                }
+                if (completed > 0) {
+                    saveProfileAsync()
+                }
             }
-            saveProfileAsync()
-            val label = when (kind) {
-                "open" -> "Open"
-                "short" -> "Short"
-                "load" -> "50Ω Load"
-                else -> kind
-            }
-            postLog("Captured S11 $label standard")
         }
     }
 
     fun captureS21Standard(kind: String) {
         val c = requireConnectedClient() ?: return
+        val label = when (kind) {
+            "topen" -> "Open (Iso)"
+            "loop" -> "Loop (Thru)"
+            else -> return
+        }
+        val stdOverride = when (kind) {
+            "topen" -> SimCalStandard.ISO
+            "loop" -> SimCalStandard.THRU
+            else -> null
+        }
         activeSweepJob?.cancel()
         activeSweepJob = viewModelScope.launch {
             val st = _uiState.value
             val sim = transport as? SimulatedVnaTransport
-            val raw = try {
-                sim?.calStandardOverride = when (kind) {
-                    "topen" -> SimCalStandard.ISO
-                    "loop" -> SimCalStandard.THRU
-                    else -> null
+            if (st.rawCal.s21Mode == CalScopeMode.CUSTOM) {
+                val raw = try {
+                    sim?.calStandardOverride = stdOverride
+                    executeSingleScan(
+                        c = c,
+                        mode = ScanMode.S21,
+                        startMhzStr = st.calS21StartMhz,
+                        stopMhzStr = st.calS21StopMhz,
+                        stepsStr = st.calS21Steps,
+                        overscansStr = st.calS21Overscans,
+                    )
+                } finally {
+                    sim?.calStandardOverride = null
+                } ?: return@launch
+                _uiState.update { cur ->
+                    val updatedCustom = when (kind) {
+                        "topen" -> cur.rawCal.s21Custom.copy(topen = raw)
+                        "loop" -> cur.rawCal.s21Custom.copy(loop = raw)
+                        else -> cur.rawCal.s21Custom
+                    }
+                    cur.copy(rawCal = cur.rawCal.copy(s21Custom = updatedCustom), s21CalPendingApply = true)
                 }
-                executeSingleScan(
-                    c = c,
-                    mode = ScanMode.S21,
-                    startMhzStr = st.calS21StartMhz,
-                    stopMhzStr = st.calS21StopMhz,
-                    stepsStr = st.calS21Steps,
-                    overscansStr = st.calS21Overscans,
+                saveProfileAsync()
+                postLog("Captured S21 $label standard (custom range)")
+                return@launch
+            }
+
+            val targets = CalibrationBlocks.orderedSelected(st.calS21SelectedBlockIds)
+            if (targets.isEmpty()) {
+                postLog("Select at least one calibration block first.", isError = true)
+                return@launch
+            }
+            val ptsPerBlock = st.calS21Steps.toIntOrNull()?.coerceIn(2, TinyProtocol.SAFE_MAX_SAMPLES)
+                ?: CalibrationBlocks.DEFAULT_POINTS_PER_BLOCK
+            val overscans = st.calS21Overscans.toIntOrNull()?.coerceIn(1, 16)
+                ?: CalibrationBlocks.DEFAULT_OVERSCANS
+
+            _uiState.update {
+                it.copy(
+                    isScanning = true,
+                    sweepProgressPct = 0f,
+                    calActiveStandardLabel = "$label 1/${targets.size} · ${targets.first().label} (${targets.first().rangeLabel})",
+                    sweepProgressLabel = "$label 1/${targets.size}",
                 )
+            }
+            var parkedFinal = false
+            var completed = 0
+            try {
+                sim?.calStandardOverride = stdOverride
+                targets.forEachIndexed { idx, block ->
+                    val blockLabel = "$label ${idx + 1}/${targets.size} · ${block.label} (${block.rangeLabel})"
+                    _uiState.update {
+                        it.copy(
+                            calActiveStandardLabel = blockLabel,
+                            sweepProgressLabel = blockLabel,
+                        )
+                    }
+                    val isLast = idx == targets.lastIndex
+                    val raw = executeRawCalBlockScan(
+                        c = c,
+                        mode = ScanMode.S21,
+                        startHz = block.startHz,
+                        stopHz = block.stopHz,
+                        numSamples = ptsPerBlock,
+                        overscans = overscans,
+                        parkAfterScan = isLast,
+                        batchIndex = idx,
+                        batchCount = targets.size,
+                        labelPrefix = "$label ${idx + 1}/${targets.size} ${block.shortLabel}",
+                    )
+                    if (isLast) parkedFinal = true
+                    completed++
+                    _uiState.update { cur ->
+                        val prev = cur.rawCal.s21Blocks[block.id] ?: S21BlockRawCal()
+                        val updatedBlock = when (kind) {
+                            "topen" -> prev.copy(topen = raw)
+                            "loop" -> prev.copy(loop = raw)
+                            else -> prev
+                        }
+                        cur.copy(
+                            rawCal = cur.rawCal.copy(s21Blocks = cur.rawCal.s21Blocks + (block.id to updatedBlock)),
+                            s21CalPendingApply = true,
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(sweepProgressPct = 1f, sweepProgressLabel = "Done")
+                }
+                postLog("Captured S21 $label ($completed/${targets.size} blocks)")
+            } catch (ce: CancellationException) {
+                _uiState.update {
+                    it.copy(sweepProgressPct = 0f, sweepProgressLabel = "Stopped")
+                }
+                if (completed > 0) {
+                    postLog("Stopped S21 $label after $completed/${targets.size} blocks (saved).")
+                }
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(sweepProgressPct = 0f, sweepProgressLabel = "Error")
+                }
+                appendWireLog(WireLogDir.ERR, 0, t.message ?: "Calibration scan error")
             } finally {
                 sim?.calStandardOverride = null
-            } ?: return@launch
-            _uiState.update { cur ->
-                val updated = when (kind) {
-                    "topen" -> cur.rawCal.copy(topen = raw)
-                    "loop" -> cur.rawCal.copy(loop = raw)
-                    else -> cur.rawCal
+                if (!parkedFinal && transport?.isConnected == true) {
+                    withContext(NonCancellable) {
+                        runCatching { c.stopGenerator() }
+                    }
                 }
-                cur.copy(rawCal = updated, s21CalPendingApply = true)
+                _uiState.update {
+                    it.copy(isScanning = false, calActiveStandardLabel = null)
+                }
+                if (completed > 0) {
+                    saveProfileAsync()
+                }
             }
-            saveProfileAsync()
-            val label = when (kind) {
-                "topen" -> "Open (Iso)"
-                "loop" -> "Loop (Thru)"
-                else -> kind
-            }
-            postLog("Captured S21 $label standard")
         }
     }
 
@@ -2097,52 +2452,144 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         val c = client ?: return
         activeSweepJob?.cancel()
         activeSweepJob = viewModelScope.launch {
+            val st = _uiState.value
+            val ptsPerBlock = st.calS11Steps.toIntOrNull()?.coerceIn(50, 2000)
+                ?: CalibrationBlocks.DEFAULT_POINTS_PER_BLOCK
+            val blocks = CalibrationBlocks.ALL
+            val totalScans = blocks.size * 5
+            var scanIdx = 0
+            var parkedFinal = false
+            _uiState.update {
+                it.copy(
+                    isScanning = true,
+                    sweepProgressPct = 0f,
+                    calActiveStandardLabel = "Auto-Cal Sim (6 blocks)",
+                    sweepProgressLabel = "Auto-Cal Sim...",
+                )
+            }
             try {
-                val st = _uiState.value
-                tr.calStandardOverride = SimCalStandard.OPEN
-                val open = executeSingleScan(c, ScanMode.S11, st.calS11StartMhz, st.calS11StopMhz, st.calS11Steps, "1")
-                    ?: return@launch
-                tr.calStandardOverride = SimCalStandard.SHORT
-                val short = executeSingleScan(c, ScanMode.S11, st.calS11StartMhz, st.calS11StopMhz, st.calS11Steps, "1")
-                    ?: return@launch
-                tr.calStandardOverride = SimCalStandard.LOAD
-                val load = executeSingleScan(c, ScanMode.S11, st.calS11StartMhz, st.calS11StopMhz, st.calS11Steps, "1")
-                    ?: return@launch
+                val s11Map = mutableMapOf<String, S11BlockRawCal>()
+                for (block in blocks) {
+                    tr.calStandardOverride = SimCalStandard.SHORT
+                    val short = executeRawCalBlockScan(
+                        c, ScanMode.S11, block.startHz, block.stopHz, ptsPerBlock, 1,
+                        parkAfterScan = false, batchIndex = scanIdx++, batchCount = totalScans,
+                        labelPrefix = "Sim S11 S ${block.shortLabel}",
+                    )
+                    tr.calStandardOverride = SimCalStandard.OPEN
+                    val open = executeRawCalBlockScan(
+                        c, ScanMode.S11, block.startHz, block.stopHz, ptsPerBlock, 1,
+                        parkAfterScan = false, batchIndex = scanIdx++, batchCount = totalScans,
+                        labelPrefix = "Sim S11 O ${block.shortLabel}",
+                    )
+                    tr.calStandardOverride = SimCalStandard.LOAD
+                    val load = executeRawCalBlockScan(
+                        c, ScanMode.S11, block.startHz, block.stopHz, ptsPerBlock, 1,
+                        parkAfterScan = false, batchIndex = scanIdx++, batchCount = totalScans,
+                        labelPrefix = "Sim S11 L ${block.shortLabel}",
+                    )
+                    s11Map[block.id] = S11BlockRawCal(open = open, short = short, load = load)
+                }
 
-                tr.calStandardOverride = SimCalStandard.ISO
-                val topen = executeSingleScan(c, ScanMode.S21, st.calS21StartMhz, st.calS21StopMhz, st.calS21Steps, "1")
-                    ?: return@launch
-                tr.calStandardOverride = SimCalStandard.THRU
-                val loop = executeSingleScan(c, ScanMode.S21, st.calS21StartMhz, st.calS21StopMhz, st.calS21Steps, "1")
-                    ?: return@launch
+                val s21Map = mutableMapOf<String, S21BlockRawCal>()
+                blocks.forEachIndexed { idx, block ->
+                    tr.calStandardOverride = SimCalStandard.ISO
+                    val topen = executeRawCalBlockScan(
+                        c, ScanMode.S21, block.startHz, block.stopHz, ptsPerBlock, 1,
+                        parkAfterScan = false, batchIndex = scanIdx++, batchCount = totalScans,
+                        labelPrefix = "Sim S21 Iso ${block.shortLabel}",
+                    )
+                    val isFinal = idx == blocks.lastIndex
+                    tr.calStandardOverride = SimCalStandard.THRU
+                    val loop = executeRawCalBlockScan(
+                        c, ScanMode.S21, block.startHz, block.stopHz, ptsPerBlock, 1,
+                        parkAfterScan = isFinal, batchIndex = scanIdx++, batchCount = totalScans,
+                        labelPrefix = "Sim S21 Thru ${block.shortLabel}",
+                    )
+                    if (isFinal) parkedFinal = true
+                    s21Map[block.id] = S21BlockRawCal(topen = topen, loop = loop)
+                }
 
                 _uiState.update {
                     it.copy(
-                        rawCal = RawCalSet(open = open, short = short, load = load, topen = topen, loop = loop),
+                        rawCal = RawCalSet(
+                            s11Mode = CalScopeMode.BLOCKS,
+                            s21Mode = CalScopeMode.BLOCKS,
+                            s11Blocks = s11Map,
+                            s21Blocks = s21Map,
+                        ),
+                        sweepProgressPct = 1f,
+                        sweepProgressLabel = "Done",
                     )
                 }
                 rebuildCalibrationsAndRecompute(forceApplyS11 = true, forceApplyS21 = true)
-                postLog("Simulator S11 + S21 calibrated")
+                postLog("Simulator S11 + S21 calibrated (6/6 blocks)")
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(sweepProgressPct = 0f, sweepProgressLabel = "Stopped") }
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(sweepProgressPct = 0f, sweepProgressLabel = "Error") }
+                appendWireLog(WireLogDir.ERR, 0, t.message ?: "Simulator auto-cal error")
             } finally {
                 tr.calStandardOverride = null
+                if (!parkedFinal && transport?.isConnected == true) {
+                    withContext(NonCancellable) {
+                        runCatching { c.stopGenerator() }
+                    }
+                }
+                _uiState.update { it.copy(isScanning = false, calActiveStandardLabel = null) }
             }
         }
     }
 
     fun applyS11Calibration() {
         val raw = _uiState.value.rawCal
-        if (raw.open == null || raw.short == null || raw.load == null) {
-            postLog("Capture Open, Short, and Load first.", isError = true)
+        if (!raw.canApplyS11()) {
+            val hint = if (raw.s11Mode == CalScopeMode.BLOCKS) {
+                "Complete Short, Open, and Load for at least one block first."
+            } else {
+                "Capture Short, Open, and Load first."
+            }
+            postLog(hint, isError = true)
             return
         }
         rebuildCalibrationsAndRecompute(forceApplyS11 = true)
-        postLog("S11 SOL calibration applied")
+        val count = if (raw.s11Mode == CalScopeMode.BLOCKS) raw.completeS11BlockIds().size else 1
+        postLog(
+            if (raw.s11Mode == CalScopeMode.BLOCKS) "S11 SOL calibration applied ($count/6 blocks)"
+            else "S11 SOL calibration applied",
+        )
     }
 
-    fun clearS11Calibration() {
+    fun clearS11Calibration(selectedOnly: Boolean = false) {
+        if (selectedOnly && _uiState.value.rawCal.s11Mode == CalScopeMode.BLOCKS) {
+            val selected = _uiState.value.calS11SelectedBlockIds
+            val nextRaw = _uiState.value.rawCal.copy(
+                s11Blocks = _uiState.value.rawCal.s11Blocks - selected,
+            )
+            val nextCal = buildS11CalOrNull(nextRaw, _uiState.value.dspConfig)
+            appliedRawCal = appliedRawCal.copy(
+                s11Mode = nextRaw.s11Mode,
+                s11Blocks = nextRaw.s11Blocks,
+                s11Custom = nextRaw.s11Custom,
+            )
+            _uiState.update {
+                it.copy(
+                    rawCal = nextRaw,
+                    s11Cal = nextCal,
+                    thermalStatus = evaluateThermalStatus(nextCal, it.s21Cal, it.thermalHistory),
+                    s11CalPendingApply = false,
+                )
+            }
+            recomputeCachedSweeps()
+            saveProfileAsync()
+            postLog("Cleared ${selected.size} selected S11 block(s)")
+            return
+        }
+        appliedRawCal = appliedRawCal.copy(s11Blocks = emptyMap(), s11Custom = S11BlockRawCal())
         _uiState.update {
             it.copy(
-                rawCal = it.rawCal.copy(open = null, short = null, load = null),
+                rawCal = it.rawCal.copy(s11Blocks = emptyMap(), s11Custom = S11BlockRawCal()),
                 s11Cal = null,
                 thermalStatus = evaluateThermalStatus(null, it.s21Cal, it.thermalHistory),
                 s11CalPendingApply = false,
@@ -2153,20 +2600,70 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         postLog("S11 calibration cleared")
     }
 
+    fun discardUnappliedS11Calibration() {
+        val restored = appliedRawCal
+        _uiState.update {
+            it.copy(
+                rawCal = it.rawCal.copy(
+                    s11Mode = restored.s11Mode,
+                    s11Blocks = restored.s11Blocks,
+                    s11Custom = restored.s11Custom,
+                ),
+                s11CalPendingApply = false,
+            )
+        }
+        saveProfileAsync()
+        postLog("Discarded unapplied S11 captures")
+    }
+
     fun applyS21Calibration() {
         val raw = _uiState.value.rawCal
-        if (raw.topen == null || raw.loop == null) {
-            postLog("Capture Open (Isolation) and Loop (Thru) first.", isError = true)
+        if (!raw.canApplyS21()) {
+            val hint = if (raw.s21Mode == CalScopeMode.BLOCKS) {
+                "Complete Open (Iso) and Loop (Thru) for at least one block first."
+            } else {
+                "Capture Open (Isolation) and Loop (Thru) first."
+            }
+            postLog(hint, isError = true)
             return
         }
         rebuildCalibrationsAndRecompute(forceApplyS21 = true)
-        postLog("S21 Thru-Isolation calibration applied")
+        val count = if (raw.s21Mode == CalScopeMode.BLOCKS) raw.completeS21BlockIds().size else 1
+        postLog(
+            if (raw.s21Mode == CalScopeMode.BLOCKS) "S21 Thru-Isolation calibration applied ($count/6 blocks)"
+            else "S21 Thru-Isolation calibration applied",
+        )
     }
 
-    fun clearS21Calibration() {
+    fun clearS21Calibration(selectedOnly: Boolean = false) {
+        if (selectedOnly && _uiState.value.rawCal.s21Mode == CalScopeMode.BLOCKS) {
+            val selected = _uiState.value.calS21SelectedBlockIds
+            val nextRaw = _uiState.value.rawCal.copy(
+                s21Blocks = _uiState.value.rawCal.s21Blocks - selected,
+            )
+            val nextCal = buildS21CalOrNull(nextRaw, _uiState.value.dspConfig)
+            appliedRawCal = appliedRawCal.copy(
+                s21Mode = nextRaw.s21Mode,
+                s21Blocks = nextRaw.s21Blocks,
+                s21Custom = nextRaw.s21Custom,
+            )
+            _uiState.update {
+                it.copy(
+                    rawCal = nextRaw,
+                    s21Cal = nextCal,
+                    thermalStatus = evaluateThermalStatus(it.s11Cal, nextCal, it.thermalHistory),
+                    s21CalPendingApply = false,
+                )
+            }
+            recomputeCachedSweeps()
+            saveProfileAsync()
+            postLog("Cleared ${selected.size} selected S21 block(s)")
+            return
+        }
+        appliedRawCal = appliedRawCal.copy(s21Blocks = emptyMap(), s21Custom = S21BlockRawCal())
         _uiState.update {
             it.copy(
-                rawCal = it.rawCal.copy(topen = null, loop = null),
+                rawCal = it.rawCal.copy(s21Blocks = emptyMap(), s21Custom = S21BlockRawCal()),
                 s21Cal = null,
                 thermalStatus = evaluateThermalStatus(it.s11Cal, null, it.thermalHistory),
                 s21CalPendingApply = false,
@@ -2177,16 +2674,32 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         postLog("S21 calibration cleared")
     }
 
+    fun discardUnappliedS21Calibration() {
+        val restored = appliedRawCal
+        _uiState.update {
+            it.copy(
+                rawCal = it.rawCal.copy(
+                    s21Mode = restored.s21Mode,
+                    s21Blocks = restored.s21Blocks,
+                    s21Custom = restored.s21Custom,
+                ),
+                s21CalPendingApply = false,
+            )
+        }
+        saveProfileAsync()
+        postLog("Discarded unapplied S21 captures")
+    }
+
     fun runIqAutoCalibration() {
         val c = requireConnectedClient() ?: return
-        val raw = _uiState.value.rawCal
-        val open = raw.open
-        val short = raw.short
-        val load = raw.load
-        if (open == null || short == null || load == null) {
-            postLog("Capture S11 Open, Short, and Load calibration first.", isError = true)
+        val sol = _uiState.value.rawCal.findIqAutoCalStandards()
+        if (sol == null || !sol.isComplete()) {
+            postLog("Capture S11 SOL for VHF (100–300 MHz) first.", isError = true)
             return
         }
+        val open = sol.open!!
+        val short = sol.short!!
+        val load = sol.load!!
         activeSweepJob?.cancel()
         activeSweepJob = viewModelScope.launch {
             _uiState.update {
@@ -2441,14 +2954,20 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         activeSweepJob?.cancel()
         activeSweepJob = viewModelScope.launch {
             val st = _uiState.value
-            val raw = executeSingleScan(
-                c = c,
-                mode = ScanMode.S11,
-                startMhzStr = st.cableStartMhz,
-                stopMhzStr = st.cableStopMhz,
-                stepsStr = st.cableSteps,
-                overscansStr = "1",
-            ) ?: return@launch
+            val sim = transport as? SimulatedVnaTransport
+            val raw = try {
+                sim?.dutOverride = VirtualDut.COAX_3M5_RG58
+                executeSingleScan(
+                    c = c,
+                    mode = ScanMode.S11,
+                    startMhzStr = st.cableStartMhz,
+                    stopMhzStr = st.cableStopMhz,
+                    stepsStr = st.cableSteps,
+                    overscansStr = "1",
+                )
+            } finally {
+                sim?.dutOverride = null
+            } ?: return@launch
             lastCableRaw = raw
             recomputeCachedSweeps()
         }
@@ -2554,9 +3073,8 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { cur ->
                             val markers = applyMinSwrTracking(
                                 markers = mapOf(1 to mid),
-                                activeMarkerId = 1,
+                                minSwrMarkerId = cur.s11MinSwrMarkerId,
                                 samples = sweep.samples,
-                                trackMinSwr = cur.s11TrackMinSwr,
                             )
                             cur.copy(
                                 activeTab = VnaTab.S11,
@@ -2603,7 +3121,7 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun formatSweepMhzParam(hz: Long): String {
-        val raw = String.format(Locale.US, "%.4f", hz / 1e6)
+        val raw = String.format(Locale.US, "%.3f", hz / 1e6)
         return raw.trimEnd('0').trimEnd('.')
     }
 

@@ -24,9 +24,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.DropdownMenu
@@ -47,7 +47,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,6 +81,7 @@ import com.minivna.tiny.ui.screens.S11Screen
 import com.minivna.tiny.ui.screens.S21Screen
 import com.minivna.tiny.ui.theme.VnaTheme
 import com.minivna.tiny.viewmodel.ConnectionKind
+import com.minivna.tiny.viewmodel.ThermalStability
 import com.minivna.tiny.viewmodel.ThermalState
 import com.minivna.tiny.viewmodel.ThermalStatus
 import com.minivna.tiny.viewmodel.VnaTab
@@ -90,13 +89,11 @@ import com.minivna.tiny.viewmodel.VnaUiState
 import com.minivna.tiny.viewmodel.VnaViewModel
 import kotlinx.coroutines.launch
 
-private val PRIMARY_TABS = listOf(
+private val MENU_TABS = listOf(
+    VnaTab.DEVICE,
     VnaTab.S11,
     VnaTab.S21,
     VnaTab.CALIBRATION,
-)
-
-private val SECONDARY_TABS = listOf(
     VnaTab.ANTENNA_CHECK,
     VnaTab.MULTIBAND,
     VnaTab.CABLE,
@@ -116,13 +113,6 @@ fun MiniVnaTinyApp(
     val graphicsLayer = rememberGraphicsLayer()
     var showStorageDialog by remember { mutableStateOf(false) }
     var pendingStoragePickerType by remember { mutableStateOf<StorageMediaType?>(null) }
-    var pinnedSecondaryTab by rememberSaveable { mutableStateOf<VnaTab?>(null) }
-
-    LaunchedEffect(state.activeTab) {
-        if (state.activeTab in SECONDARY_TABS) {
-            pinnedSecondaryTab = state.activeTab
-        }
-    }
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage ?: return@LaunchedEffect
@@ -219,7 +209,6 @@ fun MiniVnaTinyApp(
                 Row(modifier = Modifier.fillMaxSize()) {
                     LandscapeNavRail(
                         state = state,
-                        pinnedSecondaryTab = pinnedSecondaryTab,
                         onSelectTab = viewModel::selectTab,
                         onToggleTheme = viewModel::toggleThemeMode,
                         onScreenshot = captureScreenshot,
@@ -254,7 +243,6 @@ fun MiniVnaTinyApp(
                 Column(modifier = Modifier.fillMaxSize()) {
                     PortraitNavStrip(
                         state = state,
-                        pinnedSecondaryTab = pinnedSecondaryTab,
                         onSelectTab = viewModel::selectTab,
                         onToggleTheme = viewModel::toggleThemeMode,
                         onScreenshot = captureScreenshot,
@@ -364,16 +352,25 @@ private fun ActiveTabContent(
             state = state,
             isLandscape = isLandscape,
             zizlPreviewText = viewModel.formatZizlPreviewDisplay(),
+            onSetS11ScopeMode = viewModel::setCalS11ScopeMode,
+            onToggleS11Block = viewModel::toggleCalS11Block,
+            onClearS11SelectedBlocks = { viewModel.clearS11Calibration(selectedOnly = true) },
             onUpdateS11CalParams = viewModel::updateCalS11Params,
             onMatchS11Tab = viewModel::matchCalS11ToSweepTab,
             onCaptureS11Standard = viewModel::captureS11Standard,
             onApplyS11Cal = viewModel::applyS11Calibration,
-            onClearS11Cal = viewModel::clearS11Calibration,
+            onClearS11Cal = { viewModel.clearS11Calibration(selectedOnly = false) },
+            onDiscardUnappliedS11Cal = viewModel::discardUnappliedS11Calibration,
+            onSetS21ScopeMode = viewModel::setCalS21ScopeMode,
+            onToggleS21Block = viewModel::toggleCalS21Block,
+            onClearS21SelectedBlocks = { viewModel.clearS21Calibration(selectedOnly = true) },
             onUpdateS21CalParams = viewModel::updateCalS21Params,
             onMatchS21Tab = viewModel::matchCalS21ToSweepTab,
             onCaptureS21Standard = viewModel::captureS21Standard,
             onApplyS21Cal = viewModel::applyS21Calibration,
-            onClearS21Cal = viewModel::clearS21Calibration,
+            onClearS21Cal = { viewModel.clearS21Calibration(selectedOnly = false) },
+            onDiscardUnappliedS21Cal = viewModel::discardUnappliedS21Calibration,
+            onStopSweep = viewModel::stopSweep,
             onUpdateDspConfig = viewModel::updateDspConfig,
             onSetFilterMode = viewModel::setFilterMode,
             onRunIqAutoCal = viewModel::runIqAutoCalibration,
@@ -430,9 +427,10 @@ private fun ActiveTabContent(
             onStopSweep = viewModel::stopSweep,
             onToggleCompare = viewModel::toggleAntennaCompare,
             onToggleTrackMinSwr = viewModel::toggleAntennaTrackMinSwr,
-            onSelectSwrDisplayMode = viewModel::setAntennaSwrDisplayMode,
+            onToggleShowX = viewModel::toggleAntennaShowX,
             onToggleShowRl = viewModel::toggleAntennaShowRl,
             onCycleSwrScale = viewModel::cycleAntennaSwrScale,
+            onCycleOhmScale = viewModel::cycleS11OhmScale,
             onCycleDbScale = viewModel::cycleS11DbScale,
             onSelectMarker = viewModel::selectAntennaActiveMarker,
             onMoveMarker = viewModel::moveAntennaMarker,
@@ -458,7 +456,6 @@ private fun ActiveTabContent(
 @Composable
 private fun PortraitNavStrip(
     state: VnaUiState,
-    pinnedSecondaryTab: VnaTab?,
     onSelectTab: (VnaTab) -> Unit,
     onToggleTheme: () -> Unit,
     onScreenshot: () -> Unit,
@@ -467,7 +464,6 @@ private fun PortraitNavStrip(
     onLoadSweepFile: () -> Unit,
 ) {
     val colors = VnaTheme.colors
-    var moreOpen by remember { mutableStateOf(false) }
 
     Surface(
         color = colors.surface,
@@ -480,7 +476,7 @@ private fun PortraitNavStrip(
                 .fillMaxSize()
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             DeviceNavButton(
                 state = state,
@@ -488,51 +484,12 @@ private fun PortraitNavStrip(
                 onClick = { onSelectTab(VnaTab.DEVICE) },
             )
 
-            PRIMARY_TABS.forEach { tab ->
-                NavPillItem(
-                    label = tab.shortTitle,
-                    selected = state.activeTab == tab,
-                    onClick = { onSelectTab(tab) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (pinnedSecondaryTab != null) {
-                NavPillItem(
-                    label = pinnedSecondaryTab.shortTitle,
-                    selected = state.activeTab == pinnedSecondaryTab,
-                    onClick = { onSelectTab(pinnedSecondaryTab) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Box {
-                NavPillItem(
-                    label = "More",
-                    selected = false,
-                    onClick = { moreOpen = true },
-                    icon = Icons.Rounded.MoreHoriz,
-                )
-                DropdownMenu(
-                    expanded = moreOpen,
-                    onDismissRequest = { moreOpen = false },
-                ) {
-                    SECONDARY_TABS.forEach { tab ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = tab.title,
-                                    fontWeight = if (state.activeTab == tab) FontWeight.Bold else FontWeight.Normal,
-                                )
-                            },
-                            onClick = {
-                                moreOpen = false
-                                onSelectTab(tab)
-                            },
-                        )
-                    }
-                }
-            }
+            ScreenSelectorDropdown(
+                activeTab = state.activeTab,
+                onSelectTab = onSelectTab,
+                isCompactRail = false,
+                modifier = Modifier.weight(1f),
+            )
 
             NavQuickAccessButtons(
                 onScreenshot = onScreenshot,
@@ -553,7 +510,6 @@ private fun PortraitNavStrip(
 @Composable
 private fun LandscapeNavRail(
     state: VnaUiState,
-    pinnedSecondaryTab: VnaTab?,
     onSelectTab: (VnaTab) -> Unit,
     onToggleTheme: () -> Unit,
     onScreenshot: () -> Unit,
@@ -562,7 +518,6 @@ private fun LandscapeNavRail(
     onLoadSweepFile: () -> Unit,
 ) {
     val colors = VnaTheme.colors
-    var moreOpen by remember { mutableStateOf(false) }
 
     Surface(
         color = colors.surface,
@@ -587,55 +542,12 @@ private fun LandscapeNavRail(
 
             HorizontalDivider(color = colors.surfaceBorder)
 
-            PRIMARY_TABS.forEach { tab ->
-                NavPillItem(
-                    label = tab.shortTitle,
-                    selected = state.activeTab == tab,
-                    onClick = { onSelectTab(tab) },
-                    height = 38.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            if (pinnedSecondaryTab != null) {
-                NavPillItem(
-                    label = pinnedSecondaryTab.shortTitle,
-                    selected = state.activeTab == pinnedSecondaryTab,
-                    onClick = { onSelectTab(pinnedSecondaryTab) },
-                    height = 38.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            Box {
-                NavPillItem(
-                    label = "More",
-                    selected = false,
-                    onClick = { moreOpen = true },
-                    icon = Icons.Rounded.MoreHoriz,
-                    height = 38.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                DropdownMenu(
-                    expanded = moreOpen,
-                    onDismissRequest = { moreOpen = false },
-                ) {
-                    SECONDARY_TABS.forEach { tab ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = tab.title,
-                                    fontWeight = if (state.activeTab == tab) FontWeight.Bold else FontWeight.Normal,
-                                )
-                            },
-                            onClick = {
-                                moreOpen = false
-                                onSelectTab(tab)
-                            },
-                        )
-                    }
-                }
-            }
+            ScreenSelectorDropdown(
+                activeTab = state.activeTab,
+                onSelectTab = onSelectTab,
+                isCompactRail = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             Spacer(Modifier.weight(1f))
 
@@ -656,6 +568,103 @@ private fun LandscapeNavRail(
 }
 
 @Composable
+private fun ScreenSelectorDropdown(
+    activeTab: VnaTab,
+    onSelectTab: (VnaTab) -> Unit,
+    isCompactRail: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = VnaTheme.colors
+    var menuOpen by remember { mutableStateOf(false) }
+    val bgColor = colors.primaryAccent
+    val fgColor = colors.onPrimaryAccent
+    val label = if (isCompactRail) activeTab.shortTitle else activeTab.title
+
+    Box(modifier = modifier) {
+        Surface(
+            color = bgColor,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isCompactRail) 44.dp else 40.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { menuOpen = true },
+        ) {
+            if (isCompactRail) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = fgColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select Screen",
+                        tint = fgColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = fgColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select Screen",
+                        tint = fgColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            MENU_TABS.forEach { tab ->
+                val selected = activeTab == tab
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = tab.title,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) colors.primaryAccent else colors.textPrimary,
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onSelectTab(tab)
+                    },
+                )
+                if (tab == VnaTab.DEVICE || tab == VnaTab.CALIBRATION) {
+                    HorizontalDivider(color = colors.surfaceBorder)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DeviceNavButton(
     state: VnaUiState,
     selected: Boolean,
@@ -671,6 +680,7 @@ private fun DeviceNavButton(
     }
     val thermal = state.thermalStatus
     val tempText = thermal.tempC?.let { "${RfFormatters.formatFixed(it, 1)}°C" } ?: "—°C"
+    val rateText = ThermalStability.formatCompactRate(thermal.rateCPerMin)
     val tempColor = colors.thermalColor(thermal.state)
     Surface(
         color = if (selected) colors.primaryAccent.copy(alpha = 0.18f) else colors.surfaceVariant,
@@ -680,100 +690,136 @@ private fun DeviceNavButton(
             color = if (selected) colors.primaryAccent else colors.surfaceBorder,
         ),
         modifier = modifier
-            .height(if (isLandscapeRail) 46.dp else 42.dp)
+            .height(if (isLandscapeRail) 56.dp else 42.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable { onClick() },
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = if (isLandscapeRail) 2.dp else 6.dp, vertical = 2.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+        if (isLandscapeRail) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Usb,
-                    contentDescription = "Device Screen",
-                    tint = if (selected) colors.primaryAccent else colors.textPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-                if (thermal.calibrationWarning) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
                     Icon(
-                        imageVector = Icons.Rounded.Warning,
-                        contentDescription = "Calibration temperature drift warning",
-                        tint = colors.thermalCalWarn,
-                        modifier = Modifier.size(12.dp),
+                        imageVector = Icons.Rounded.Usb,
+                        contentDescription = "Device Info",
+                        tint = if (selected) colors.primaryAccent else colors.textPrimary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    if (thermal.calibrationWarning) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = "Calibration temperature drift warning",
+                            tint = colors.thermalCalWarn,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(1.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (thermal.tempC != null) tempColor.copy(alpha = 0.16f) else Color.Transparent)
+                        .padding(horizontal = 1.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = tempText,
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = tempColor.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = rateText,
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = tempColor,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (thermal.tempC != null) tempColor.copy(alpha = 0.16f) else Color.Transparent)
-                    .padding(horizontal = 3.dp, vertical = 0.5.dp),
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
-                Text(
-                    text = tempText,
-                    fontSize = 10.5.sp,
-                    lineHeight = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    color = tempColor,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavPillItem(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    height: Dp = 40.dp,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-) {
-    val colors = VnaTheme.colors
-    Surface(
-        color = if (selected) colors.primaryAccent else Color.Transparent,
-        shape = RoundedCornerShape(7.dp),
-        border = if (selected) null else BorderStroke(1.dp, colors.surfaceBorder.copy(alpha = 0.6f)),
-        modifier = modifier
-            .height(height)
-            .clip(RoundedCornerShape(7.dp))
-            .clickable { onClick() },
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = if (icon != null) 6.dp else 2.dp),
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = if (selected) colors.onPrimaryAccent else colors.textPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-            } else {
-                Text(
-                    text = label,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) colors.onPrimaryAccent else colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Usb,
+                            contentDescription = "Device Info",
+                            tint = if (selected) colors.primaryAccent else colors.textPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    if (thermal.calibrationWarning) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = "Calibration temperature drift warning",
+                            tint = colors.thermalCalWarn,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (thermal.tempC != null) tempColor.copy(alpha = 0.16f) else Color.Transparent)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = tempText,
+                        fontSize = 9.5.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = tempColor.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = rateText,
+                        fontSize = 10.5.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = tempColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
@@ -856,13 +902,13 @@ private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching 
     }
 }.getOrNull() ?: uri.lastPathSegment
 
-@Preview(name = "Portrait Nav Strip (52dp + Integrated Temp)", device = Devices.PHONE)
+@Preview(name = "Portrait Nav Strip (Device Info + dT)", device = Devices.PHONE)
 @Composable
 private fun PortraitNavStripPinnedCablePreview() {
     VnaTheme(darkTheme = true) {
         PortraitNavStrip(
             state = VnaUiState(
-                activeTab = VnaTab.CABLE,
+                activeTab = VnaTab.DEVICE,
                 connectionKind = ConnectionKind.USB,
                 tempC = 47.0,
                 thermalStatus = ThermalStatus(
@@ -872,7 +918,6 @@ private fun PortraitNavStripPinnedCablePreview() {
                     isConverged = true,
                 ),
             ),
-            pinnedSecondaryTab = VnaTab.CABLE,
             onSelectTab = {},
             onToggleTheme = {},
             onScreenshot = {},
@@ -883,7 +928,7 @@ private fun PortraitNavStripPinnedCablePreview() {
     }
 }
 
-@Preview(name = "Landscape Nav Rail (Integrated Temp)", device = "spec:width=120dp,height=420dp,dpi=320")
+@Preview(name = "Landscape Nav Rail (dT + Temp)", device = "spec:width=120dp,height=420dp,dpi=320")
 @Composable
 private fun LandscapeNavRailPreview() {
     VnaTheme(darkTheme = true) {
@@ -893,9 +938,12 @@ private fun LandscapeNavRailPreview() {
                     activeTab = VnaTab.S11,
                     connectionKind = ConnectionKind.USB,
                     tempC = 26.5,
-                    thermalStatus = ThermalStatus(tempC = 26.5, state = ThermalState.COLD),
+                    thermalStatus = ThermalStatus(
+                        tempC = 26.5,
+                        state = ThermalState.COLD,
+                        rateCPerMin = 2.45,
+                    ),
                 ),
-                pinnedSecondaryTab = VnaTab.CABLE,
                 onSelectTab = {},
                 onToggleTheme = {},
                 onScreenshot = {},

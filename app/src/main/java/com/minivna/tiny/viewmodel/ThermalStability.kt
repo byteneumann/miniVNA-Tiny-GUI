@@ -298,6 +298,15 @@ object ThermalStability {
         }
     }
 
+    fun formatCompactRate(rateCPerMin: Double?): String {
+        if (rateCPerMin == null || !rateCPerMin.isFinite()) {
+            return "—"
+        }
+        val v = if (abs(rateCPerMin) < 0.005) 0.0 else rateCPerMin
+        val fmt = if (abs(v) >= 10.0) "%+.1f" else "%+.2f"
+        return String.format(Locale.US, fmt, v)
+    }
+
     fun formatSummary(status: ThermalStatus): String {
         val t = status.tempC ?: return "—"
         val tempStr = String.format(Locale.US, "%.1f °C", t)

@@ -51,6 +51,7 @@ import com.minivna.tiny.ui.charts.CartesianChartData
 import com.minivna.tiny.ui.charts.ChartMarker
 import com.minivna.tiny.ui.charts.ChartSeries
 import com.minivna.tiny.ui.charts.HorizontalRefLine
+import com.minivna.tiny.ui.charts.ResonanceAnnotation
 import com.minivna.tiny.ui.components.BadgeTone
 import com.minivna.tiny.ui.components.CompactCheckboxRow
 import com.minivna.tiny.ui.components.MarkerDisplayEntry
@@ -64,8 +65,8 @@ import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
 import com.minivna.tiny.viewmodel.AmateurBandDef
 import com.minivna.tiny.viewmodel.AmateurBands
-import com.minivna.tiny.viewmodel.AntennaSwrDisplayMode
 import com.minivna.tiny.viewmodel.DbScaleMode
+import com.minivna.tiny.viewmodel.ImpedanceScaleMode
 import com.minivna.tiny.viewmodel.SwrScaleMode
 import com.minivna.tiny.viewmodel.VnaTab
 import com.minivna.tiny.viewmodel.VnaUiState
@@ -86,9 +87,10 @@ fun AntennaCheckScreen(
     onStopSweep: () -> Unit,
     onToggleCompare: () -> Unit,
     onToggleTrackMinSwr: () -> Unit,
-    onSelectSwrDisplayMode: (AntennaSwrDisplayMode) -> Unit,
+    onToggleShowX: () -> Unit,
     onToggleShowRl: () -> Unit,
     onCycleSwrScale: () -> Unit,
+    onCycleOhmScale: () -> Unit,
     onCycleDbScale: () -> Unit,
     onSelectMarker: (Int) -> Unit,
     onMoveMarker: (Int, Int) -> Unit,
@@ -107,16 +109,20 @@ fun AntennaCheckScreen(
         state.antennaPreviousSweep,
         state.antennaShowCompare,
         analysis,
+        state.antennaShowX,
         state.antennaShowRl,
         state.antennaSwrScaleMode,
+        state.s11OhmScaleMode,
         state.s11DbScaleMode,
         colors,
     ) {
         buildAntennaChartData(
             sweep = sweep,
             analysis = analysis,
+            showX = state.antennaShowX,
             showRl = state.antennaShowRl,
             swrScaleMode = state.antennaSwrScaleMode,
+            ohmScaleMode = state.s11OhmScaleMode,
             dbScaleMode = state.s11DbScaleMode,
             colors = colors,
             previousSweep = state.antennaPreviousSweep,
@@ -124,7 +130,23 @@ fun AntennaCheckScreen(
         )
     }
 
-    val sortedMarkerEntries = remember(state.antennaMarkers, samples, state.antennaShowRl, colors) {
+    val resonanceAnnotations = remember(samples, state.antennaShowX) {
+        if (!state.antennaShowX || samples.isEmpty()) {
+            emptyList()
+        } else {
+            TinyDsp.detectS11Resonances(samples)
+                .filter { it.isZeroCrossing }
+                .map { ResonanceAnnotation(index = it.index, label = RfFormatters.formatFreqCompact(it.frequencyHz)) }
+        }
+    }
+
+    val sortedMarkerEntries = remember(
+        state.antennaMarkers,
+        samples,
+        state.antennaShowRl,
+        state.antennaMinSwrMarkerId,
+        colors,
+    ) {
         state.antennaMarkers.entries
             .sortedBy { it.key }
             .map { (id, idx) ->
@@ -136,7 +158,7 @@ fun AntennaCheckScreen(
                 } else {
                     buildList {
                         add(MarkerMetricSegment(RfFormatters.formatFreqCompact(pt.frequencyHz)))
-                        add(MarkerMetricSegment("SWR$hs${RfFormatters.formatFixed(pt.swr, 2)}", colors.traceSwr))
+                        add(MarkerMetricSegment("SWR$hs${RfFormatters.formatSwr(pt.swr)}", colors.traceSwr))
                         if (state.antennaShowRl) {
                             add(MarkerMetricSegment("RL$hs${RfFormatters.formatFixed(pt.returnLossDb, 1)}dB", colors.traceRl))
                         }
@@ -145,13 +167,25 @@ fun AntennaCheckScreen(
                     }
                 }
                 val summary = if (pt != null) {
-                    "${RfFormatters.formatFreqCompact(pt.frequencyHz)} SWR$hs${RfFormatters.formatFixed(pt.swr, 2)}"
+                    "${RfFormatters.formatFreqCompact(pt.frequencyHz)} SWR$hs${RfFormatters.formatSwr(pt.swr)}"
                 } else {
                     "—"
                 }
                 Triple(
-                    ChartMarker(id = id, index = idx, color = color, label = "M$id"),
-                    MarkerDisplayEntry(id = id, color = color, summaryText = summary, segments = segs),
+                    ChartMarker(
+                        id = id,
+                        index = idx,
+                        color = color,
+                        label = "M$id",
+                        draggable = id != state.antennaMinSwrMarkerId,
+                    ),
+                    MarkerDisplayEntry(
+                        id = id,
+                        color = color,
+                        summaryText = summary,
+                        segments = segs,
+                        isTrackingMinSwr = id == state.antennaMinSwrMarkerId,
+                    ),
                     pt,
                 )
             }
@@ -159,9 +193,6 @@ fun AntennaCheckScreen(
 
     val chartMarkers = remember(sortedMarkerEntries) { sortedMarkerEntries.map { it.first } }
     val displayMarkers = remember(sortedMarkerEntries) { sortedMarkerEntries.map { it.second } }
-    val activeMarkerPt = sortedMarkerEntries
-        .firstOrNull { it.first.id == state.antennaActiveMarkerId }?.third
-        ?: sortedMarkerEntries.firstOrNull()?.third
 
     val deltaText = remember(sortedMarkerEntries, state.antennaActiveMarkerId) {
         if (sortedMarkerEntries.size < 2) {
@@ -281,27 +312,32 @@ fun AntennaCheckScreen(
 
             AntennaSummaryBanner(
                 analysis = analysis,
-                activeMarkerPt = activeMarkerPt,
-                activeMarkerId = state.antennaActiveMarkerId,
-                displayMode = state.antennaSwrDisplayMode,
                 isLandscape = isLandscape,
-                onSelectDisplayMode = onSelectSwrDisplayMode,
             )
         }
 
         HorizontalDivider(color = colors.surfaceBorder)
 
-        // Full-area SWR chart (no Smith chart)
+        // Full-area SWR + optional reactance X (or RL) chart (no Smith chart)
         CartesianChart(
             data = chartData,
             markers = chartMarkers,
             activeMarkerId = state.antennaActiveMarkerId,
             onMarkerMove = onMoveMarker,
             onMarkerSelect = onSelectMarker,
+            resonances = resonanceAnnotations,
             leftAxisScaleBadge = state.antennaSwrScaleMode.label,
-            rightAxisScaleBadge = if (state.antennaShowRl) state.s11DbScaleMode.label else null,
+            rightAxisScaleBadge = when {
+                state.antennaShowX -> state.s11OhmScaleMode.label
+                state.antennaShowRl -> state.s11DbScaleMode.label
+                else -> null
+            },
             onLeftAxisTap = onCycleSwrScale,
-            onRightAxisTap = if (state.antennaShowRl) onCycleDbScale else null,
+            onRightAxisTap = when {
+                state.antennaShowX -> onCycleOhmScale
+                state.antennaShowRl -> onCycleDbScale
+                else -> null
+            },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -318,7 +354,7 @@ fun AntennaCheckScreen(
             extraActionLabel = "Min SWR",
             onExtraAction = onToggleTrackMinSwr,
             extraActionEnabled = true,
-            extraActionActive = state.antennaTrackMinSwr,
+            extraActionActive = state.antennaMinSwrMarkerId == state.antennaActiveMarkerId,
             statusBadgeText = when {
                 sweep?.calibrated == true && state.isZizlActive && calWarn -> "SOL+ZIZL ΔT!"
                 sweep?.calibrated == true && state.isZizlActive -> "SOL+ZIZL"
@@ -348,6 +384,11 @@ fun AntennaCheckScreen(
             },
             extraContent = {
                 CompactCheckboxRow(
+                    checked = state.antennaShowX,
+                    onCheckedChange = { onToggleShowX() },
+                    label = "Show Reactance X (Ω)",
+                )
+                CompactCheckboxRow(
                     checked = state.antennaShowRl,
                     onCheckedChange = { onToggleShowRl() },
                     label = "Overlay Return Loss (RL dB)",
@@ -366,16 +407,29 @@ fun AntennaCheckScreen(
                     ) {
                         Text("SWR: ${state.antennaSwrScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
                     }
-                    OutlinedButton(
-                        onClick = onCycleDbScale,
-                        enabled = state.antennaShowRl,
-                        shape = VnaButtonShape,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        Text("RL: ${state.s11DbScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
+                    if (state.antennaShowX) {
+                        OutlinedButton(
+                            onClick = onCycleOhmScale,
+                            shape = VnaButtonShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Text("X: ${state.s11OhmScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onCycleDbScale,
+                            enabled = state.antennaShowRl,
+                            shape = VnaButtonShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Text("RL: ${state.s11DbScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
+                        }
                     }
                 }
             },
@@ -386,27 +440,13 @@ fun AntennaCheckScreen(
 @Composable
 private fun AntennaSummaryBanner(
     analysis: AntennaCheckAnalysis?,
-    activeMarkerPt: S11Point?,
-    activeMarkerId: Int,
-    displayMode: AntennaSwrDisplayMode,
     isLandscape: Boolean,
-    onSelectDisplayMode: (AntennaSwrDisplayMode) -> Unit,
 ) {
     val colors = VnaTheme.colors
-    val primarySwr = when (displayMode) {
-        AntennaSwrDisplayMode.WORST -> analysis?.worstSwr
-        AntennaSwrDisplayMode.MARKER -> activeMarkerPt?.swr
-    }
-    val primaryFreqHz = when (displayMode) {
-        AntennaSwrDisplayMode.WORST -> analysis?.worstSwrFreqHz
-        AntennaSwrDisplayMode.MARKER -> activeMarkerPt?.frequencyHz
-    }
-    val primaryColor = swrStatusColor(primarySwr, colors)
-    val primaryTitle = when (displayMode) {
-        AntennaSwrDisplayMode.WORST -> "Worst SWR"
-        AntennaSwrDisplayMode.MARKER -> "M$activeMarkerId SWR"
-    }
-
+    val worstText = analysis?.let { RfFormatters.formatSwr(it.worstSwr) } ?: "—"
+    val worstSub = analysis?.let { "@ ${RfFormatters.formatFreqCompact(it.worstSwrFreqHz)}" } ?: ""
+    val minText = analysis?.let { RfFormatters.formatSwr(it.minSwr) } ?: "—"
+    val minSub = analysis?.let { "@ ${RfFormatters.formatFreqCompact(it.minSwrFreqHz)}" } ?: ""
     val bwText = when {
         analysis == null -> "—"
         !analysis.hasAnyOk || analysis.swr2BwHz == null -> "None"
@@ -420,14 +460,12 @@ private fun AntennaSummaryBanner(
         analysis.swr2ClampedLow && analysis.swr2ClampedHigh -> "100% ≤ 2.0"
         else -> "${RfFormatters.formatFreqShort(analysis.swr2LowHz)}–${RfFormatters.formatFreqShort(analysis.swr2HighHz)}"
     }
-
-    val minText = analysis?.let { RfFormatters.formatFixed(it.minSwr, 2) } ?: "—"
-    val minSub = analysis?.let { "@ ${RfFormatters.formatFreqShort(it.minSwrFreqHz.toDouble())}" } ?: ""
-    val crossLabel = if (displayMode == AntennaSwrDisplayMode.WORST) "M$activeMarkerId" else "Worst"
-    val crossSwr = if (displayMode == AntennaSwrDisplayMode.WORST) activeMarkerPt?.swr else analysis?.worstSwr
-    val crossFreq = if (displayMode == AntennaSwrDisplayMode.WORST) activeMarkerPt?.frequencyHz else analysis?.worstSwrFreqHz
-    val crossText = crossSwr?.let { RfFormatters.formatFixed(it, 2) } ?: "—"
-    val crossSub = crossFreq?.let { "@ ${RfFormatters.formatFreqShort(it.toDouble())}" } ?: ""
+    val bwColor = when {
+        analysis == null -> colors.textPrimary
+        analysis.isFullBandOk -> colors.secondaryAccent
+        analysis.hasAnyOk -> colors.tertiaryAccent
+        else -> colors.errorRed
+    }
 
     Surface(
         color = colors.surfaceVariant,
@@ -441,130 +479,22 @@ private fun AntennaSummaryBanner(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SwrModeToggle(displayMode = displayMode, onSelect = onSelectDisplayMode)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        text = primarySwr?.let { RfFormatters.formatFixed(it, 2) } ?: "—",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = primaryColor,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "$primaryTitle${primaryFreqHz?.let { " @ ${RfFormatters.formatFreqShort(it.toDouble())}" } ?: ""}",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                    )
-                }
+                AntennaKpiInline("Worst", worstText, worstSub, swrStatusColor(analysis?.worstSwr, colors), Modifier.weight(1f))
                 AntennaKpiInline("Min", minText, minSub, swrStatusColor(analysis?.minSwr, colors), Modifier.weight(1f))
-                AntennaKpiInline("SWR≤2 BW", bwText, bwSubText, if (analysis?.isFullBandOk == true) colors.secondaryAccent else colors.textPrimary, Modifier.weight(1.2f))
-                AntennaKpiInline(crossLabel, crossText, crossSub, swrStatusColor(crossSwr, colors), Modifier.weight(1f))
+                AntennaKpiInline("SWR≤2 BW", bwText, bwSubText, bwColor, Modifier.weight(1.25f))
             }
         } else {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = primarySwr?.let { RfFormatters.formatFixed(it, 2) } ?: "—",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            color = primaryColor,
-                            maxLines = 1,
-                        )
-                        Column {
-                            Text(
-                                text = primaryTitle,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textMuted,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = primaryFreqHz?.let { "@ ${RfFormatters.formatFreqCompact(it)}" } ?: "Run sweep",
-                                fontSize = 11.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    SwrModeToggle(displayMode = displayMode, onSelect = onSelectDisplayMode)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    AntennaKpiTile("Min SWR", minText, minSub, swrStatusColor(analysis?.minSwr, colors), Modifier.weight(1f))
-                    AntennaKpiTile(
-                        label = "SWR≤2 BW",
-                        value = bwText,
-                        sub = bwSubText,
-                        valueColor = when {
-                            analysis == null -> colors.textPrimary
-                            analysis.isFullBandOk -> colors.secondaryAccent
-                            analysis.hasAnyOk -> colors.tertiaryAccent
-                            else -> colors.errorRed
-                        },
-                        modifier = Modifier.weight(1.25f),
-                    )
-                    AntennaKpiTile(crossLabel, crossText, crossSub, swrStatusColor(crossSwr, colors), Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SwrModeToggle(
-    displayMode: AntennaSwrDisplayMode,
-    onSelect: (AntennaSwrDisplayMode) -> Unit,
-) {
-    val colors = VnaTheme.colors
-    Surface(
-        color = colors.background,
-        shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, colors.surfaceBorder),
-    ) {
-        Row(modifier = Modifier.padding(2.dp)) {
-            AntennaSwrDisplayMode.entries.forEach { mode ->
-                val selected = mode == displayMode
-                Surface(
-                    color = if (selected) colors.primaryAccent else Color.Transparent,
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { onSelect(mode) },
-                ) {
-                    Text(
-                        text = mode.label,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) colors.onPrimaryAccent else colors.textMuted,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                }
+                AntennaKpiTile("Worst SWR", worstText, worstSub, swrStatusColor(analysis?.worstSwr, colors), Modifier.weight(1f))
+                AntennaKpiTile("Min SWR", minText, minSub, swrStatusColor(analysis?.minSwr, colors), Modifier.weight(1f))
+                AntennaKpiTile("SWR≤2 BW", bwText, bwSubText, bwColor, Modifier.weight(1.25f))
             }
         }
     }
@@ -585,11 +515,11 @@ private fun AntennaKpiTile(
         border = BorderStroke(1.dp, colors.surfaceBorder.copy(alpha = 0.7f)),
         modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
             Text(label, fontSize = 10.sp, color = colors.textMuted, maxLines = 1)
             Text(
                 text = value,
-                fontSize = 12.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
                 color = valueColor,
@@ -599,7 +529,7 @@ private fun AntennaKpiTile(
             if (sub.isNotEmpty()) {
                 Text(
                     text = sub,
-                    fontSize = 10.sp,
+                    fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace,
                     color = colors.textSubtle,
                     maxLines = 1,
@@ -657,8 +587,10 @@ private fun swrStatusColor(swr: Double?, colors: VnaColorPalette): Color = when 
 internal fun buildAntennaChartData(
     sweep: S11SweepResult?,
     analysis: AntennaCheckAnalysis?,
-    showRl: Boolean,
+    showX: Boolean = true,
+    showRl: Boolean = false,
     swrScaleMode: SwrScaleMode,
+    ohmScaleMode: ImpedanceScaleMode = ImpedanceScaleMode.AUTO,
     dbScaleMode: DbScaleMode,
     colors: VnaColorPalette,
     previousSweep: S11SweepResult? = null,
@@ -678,7 +610,19 @@ internal fun buildAntennaChartData(
                 softMax = if (swrScaleMode == SwrScaleMode.AUTO) 10.0 else null,
             ),
         )
-        if (showRl) {
+        if (showX) {
+            add(
+                ChartSeries(
+                    label = "X",
+                    color = colors.traceX,
+                    axis = AxisSide.RIGHT,
+                    values = sweep.samples.map { it.x },
+                    fixedMin = ohmScaleMode.minOhm,
+                    fixedMax = ohmScaleMode.maxOhm,
+                    includeZero = true,
+                ),
+            )
+        } else if (showRl) {
             add(
                 ChartSeries(
                     label = if (sweep.calibrated) "RL" else "|S11|",
@@ -704,7 +648,18 @@ internal fun buildAntennaChartData(
                     frequenciesHz = prevFreqs,
                 ),
             )
-            if (showRl) {
+            if (showX) {
+                add(
+                    ChartSeries(
+                        label = "Prev X",
+                        color = colors.traceCompare.copy(alpha = 0.52f),
+                        axis = AxisSide.RIGHT,
+                        values = previousSweep.samples.map { it.x },
+                        isReference = true,
+                        frequenciesHz = prevFreqs,
+                    ),
+                )
+            } else if (showRl) {
                 add(
                     ChartSeries(
                         label = "Prev RL",
@@ -728,14 +683,26 @@ internal fun buildAntennaChartData(
             if (hi != null && !analysis.swr2ClampedHigh) add(hi)
         }
     }
-    val refLines = listOf(
-        HorizontalRefLine(
-            value = 2.0,
-            axis = AxisSide.LEFT,
-            color = colors.secondaryAccent.copy(alpha = 0.78f),
-            label = "SWR 2",
-        ),
-    )
+    val refLines = buildList {
+        add(
+            HorizontalRefLine(
+                value = 2.0,
+                axis = AxisSide.LEFT,
+                color = colors.secondaryAccent.copy(alpha = 0.78f),
+                label = "SWR 2",
+            ),
+        )
+        if (showX) {
+            add(
+                HorizontalRefLine(
+                    value = 0.0,
+                    axis = AxisSide.RIGHT,
+                    color = colors.traceX.copy(alpha = 0.72f),
+                    label = "X=0",
+                ),
+            )
+        }
+    }
     return CartesianChartData(
         frequenciesHz = freqs,
         series = liveSeries + refSeries,
@@ -745,7 +712,7 @@ internal fun buildAntennaChartData(
     )
 }
 
-private fun buildPreviewAntennaState(mode: AntennaSwrDisplayMode = AntennaSwrDisplayMode.WORST): VnaUiState {
+private fun buildPreviewAntennaState(): VnaUiState {
     val startHz = 144_000_000L
     val stopHz = 146_000_000L
     val samples = (0 until 121).map { i ->
@@ -787,10 +754,11 @@ private fun buildPreviewAntennaState(mode: AntennaSwrDisplayMode = AntennaSwrDis
         antennaSteps = "121",
         antennaSweep = sweep,
         antennaAnalysis = analysis,
-        antennaSwrDisplayMode = mode,
+        antennaShowX = true,
+        antennaShowRl = false,
         antennaMarkers = mapOf(1 to 60),
         antennaActiveMarkerId = 1,
-        antennaTrackMinSwr = true,
+        antennaMinSwrMarkerId = 1,
     )
 }
 
@@ -809,9 +777,10 @@ private fun AntennaCheckPortraitDarkPreview() {
                 onStopSweep = {},
                 onToggleCompare = {},
                 onToggleTrackMinSwr = {},
-                onSelectSwrDisplayMode = {},
+                onToggleShowX = {},
                 onToggleShowRl = {},
                 onCycleSwrScale = {},
+                onCycleOhmScale = {},
                 onCycleDbScale = {},
                 onSelectMarker = {},
                 onMoveMarker = { _, _ -> },
@@ -828,7 +797,7 @@ private fun AntennaCheckLandscapeDarkPreview() {
     VnaTheme(darkTheme = true) {
         Surface(color = VnaTheme.colors.background) {
             AntennaCheckScreen(
-                state = buildPreviewAntennaState(AntennaSwrDisplayMode.MARKER),
+                state = buildPreviewAntennaState(),
                 isLandscape = true,
                 onSelectBand = {},
                 onUpdateParams = { _, _, _, _ -> },
@@ -837,9 +806,10 @@ private fun AntennaCheckLandscapeDarkPreview() {
                 onStopSweep = {},
                 onToggleCompare = {},
                 onToggleTrackMinSwr = {},
-                onSelectSwrDisplayMode = {},
+                onToggleShowX = {},
                 onToggleShowRl = {},
                 onCycleSwrScale = {},
+                onCycleOhmScale = {},
                 onCycleDbScale = {},
                 onSelectMarker = {},
                 onMoveMarker = { _, _ -> },
