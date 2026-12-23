@@ -11,10 +11,10 @@
 
 <div align="center">
 
-![GitHub Release](https://img.shields.io/github/v/release/byteneumann/minivna-tiny-gui)
+[![GitHub Release](https://img.shields.io/github/v/release/byteneumann/miniVNA-Tiny-GUI)](https://github.com/byteneumann/miniVNA-Tiny-GUI/releases/latest)
 [![Proudly Vibe Coded - Neon Flame](https://vibecoded.fyi/badges/flat/main/proudly-vibe-coded-neon-flame.svg)](https://vibecoded.fyi/)
 [![Built with Gemini](https://vibecoded.fyi/badges/flat/llms/gemini.svg)](https://vibecoded.fyi/)
-![GitHub License](https://img.shields.io/github/license/byteneumann/minivna-tiny-gui)
+[![GitHub License](https://img.shields.io/github/license/byteneumann/miniVNA-Tiny-GUI)](LICENSE)
 
 </div>
 
@@ -33,55 +33,55 @@
 
 ### S11 Reflection
 
-<p align="center">
+<div align="center">
   <table>
     <tr>
-      <td align="center"><img src="screenshots/S11-1.png" width="240" alt="S11 split view, light theme" /><br / ><sub>Split view (light theme)</sub></td>
-      <td align="center"><img src="screenshots/S11-2.png" width="240" alt="S11 split view, dark theme" /><br /><sub>Split   view (dark theme)</sub></td>
-      <td align="center"><img src="screenshots/S11-3.png" width="240" alt="S11 sweep setup dialog" /><br /><sub>Sweep   setup dialog</sub></td>
+      <td align="center"><img src="screenshots/S11-1.png" width="240" alt="S11 split view, light theme" /><br /><sub>Split view (light theme)</sub></td>
+      <td align="center"><img src="screenshots/S11-2.png" width="240" alt="S11 split view, dark theme" /><br /><sub>Split view (dark theme)</sub></td>
+      <td align="center"><img src="screenshots/S11-3.png" width="240" alt="S11 sweep setup dialog" /><br /><sub>Sweep setup dialog</sub></td>
     </tr>
   </table>
-  <p align="center">
-    <img src="screenshots/S11-4.png" width="680" alt="S11 landscape plot with SWR, reactance, and Min SWR tracking" / ><br />
-    <sub>Landscape S11 plot with SWR, reactance, and Min SWR tracking</sub>
-  </p>
+</div>
+<p align="center">
+  <img src="screenshots/S11-4.png" width="680" alt="S11 landscape plot with SWR, reactance, and Min SWR tracking" /><br />
+  <sub>Landscape S11 plot with SWR, reactance, and Min SWR tracking</sub>
 </p>
 
 ### Antenna Check & Multi-Band
 
-<p align="center">
+<div align="center">
   <table>
     <tr>
-      <td align="center"><img src="screenshots/Ant.png" width="240" alt="2m Antenna Check with SWR and reactance" /><br / ><sub>2m Antenna Check with SWR and reactance</sub></td>
-      <td align="center"><img src="screenshots/Bands-1.png" width="240" alt="Multi-Band SWR overview" /><br / ><sub>Multi-Band SWR overview</sub></td>
-      <td align="center"><img src="screenshots/Bands-2.png" width="240" alt="Multi-Band setup dialog" /><br /><sub>Band   and SWR limit setup</sub></td>
+      <td align="center"><img src="screenshots/Ant.png" width="240" alt="2m Antenna Check with SWR and reactance" /><br /><sub>2m Antenna Check with SWR and reactance</sub></td>
+      <td align="center"><img src="screenshots/Bands-1.png" width="240" alt="Multi-Band SWR overview" /><br /><sub>Multi-Band SWR overview</sub></td>
+      <td align="center"><img src="screenshots/Bands-2.png" width="240" alt="Multi-Band setup dialog" /><br /><sub>Band and SWR limit setup</sub></td>
     </tr>
   </table>
-</p>
+</div>
 
 ### S21, Cable Length & RLC Analysis
 
-<p align="center">
+<div align="center">
   <table>
     <tr>
-      <td align="center"><img src="screenshots/S21.png" width="240" alt="S21 transmission sweep with peak, BW, and Q" / ><br /><sub>S21 sweep with peak, BW, and Q</sub></td>
-      <td align="center"><img src="screenshots/Cable.png" width="240" alt="Cable length, velocity factor, and loss" / ><br /><sub>Coax length, velocity factor, and loss</sub></td>
-      <td align="center"><img src="screenshots/RLC.png" width="240" alt="RLC component analysis view" /><br /><sub>RLC  component analysis</sub></td>
+      <td align="center"><img src="screenshots/S21.png" width="240" alt="S21 transmission sweep with peak, BW, and Q" /><br /><sub>S21 sweep with peak, BW, and Q</sub></td>
+      <td align="center"><img src="screenshots/Cable.png" width="240" alt="Cable length, velocity factor, and loss" /><br /><sub>Coax length, velocity factor, and loss</sub></td>
+      <td align="center"><img src="screenshots/RLC.png" width="240" alt="RLC component analysis view" /><br /><sub>RLC component analysis</sub></td>
     </tr>
   </table>
-</p>
+</div>
 
 ### Device, Calibration & CW Generator
 
-<p align="center">
+<div align="center">
   <table>
     <tr>
-      <td align="center"><img src="screenshots/Device.png" width="240" alt="Device status and thermal warm-up chart" /  ><br /><sub>Device status and thermal warm-up chart</sub></td>
-      <td align="center"><img src="screenshots/Cal.png" width="240" alt="6-block S11 SOL calibration" /><br / ><sub>6-block S11 SOL calibration</sub></td>
-      <td align="center"><img src="screenshots/Gen.png" width="240" alt="CW signal generator and amateur band presets" /  ><br /><sub>CW signal generator and band presets</sub></td>
+      <td align="center"><img src="screenshots/Device.png" width="240" alt="Device status and thermal warm-up chart" /><br /><sub>Device status and thermal warm-up chart</sub></td>
+      <td align="center"><img src="screenshots/Cal.png" width="240" alt="6-block S11 SOL calibration" /><br /><sub>6-block S11 SOL calibration</sub></td>
+      <td align="center"><img src="screenshots/Gen.png" width="240" alt="CW signal generator and amateur band presets" /><br /><sub>CW signal generator and band presets</sub></td>
     </tr>
   </table>
-</p>
+</div>
 
 ## Requirements
 
@@ -89,11 +89,24 @@
 - Android 7.0+ (API 24+) phone or tablet with USB Host (OTG) support
 - USB OTG cable or adapter
 
+## Installation
+
+Download the latest APK from [GitHub Releases](https://github.com/byteneumann/miniVNA-Tiny-GUI/releases/latest) and install it on your Android device (enable **Install unknown apps** for your browser or file manager when prompted).
+
 ## Usage
 
 Connect the miniVNA Tiny over USB OTG, grant USB permission when prompted, and tap Connect. Alternatively, tap Simulator on the Device screen to test without hardware.
 
-To build from source: `./gradlew :app:assembleDebug` (JDK 17+ / Android Studio).
+To build and run unit tests from source (JDK 25, auto-provisioned via Foojay in Gradle):
+
+```bash
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+```
+
+## Privacy
+
+This app runs completely offline with no network permissions, analytics, telemetry, or accounts. Cloud backup and device transfer are disabled. USB access is used only to communicate with a connected miniVNA Tiny. Settings and the active calibration profile are stored locally on the device; export files (PNG, CSV, `.s1p`, calibration JSON) are written only when requested, defaulting to app-private storage on Android 7–9 unless you select a custom folder.
 
 ## Scope & Disclaimer
 
