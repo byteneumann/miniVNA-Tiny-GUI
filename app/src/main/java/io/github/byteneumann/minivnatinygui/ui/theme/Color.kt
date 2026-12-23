@@ -1,4 +1,4 @@
-package com.byteneumann.minivnatinygui.ui.theme
+package io.github.byteneumann.minivnatinygui.ui.theme
 
 import androidx.compose.ui.graphics.Color
 

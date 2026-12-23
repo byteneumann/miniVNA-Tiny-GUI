@@ -85,6 +85,7 @@ enum class VnaTab(val shortTitle: String, val title: String) {
     GENERATOR("Gen", "CW Generator"),
     ANTENNA_CHECK("Ant", "Antenna Check"),
     MULTIBAND("Bands", "Multi-Band"),
+    ABOUT("About", "About"),
 }
 
 enum class ConnectionKind {
@@ -489,8 +490,22 @@ class VnaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var lastNonAboutTab: VnaTab = VnaTab.DEVICE
+
     fun selectTab(tab: VnaTab) {
+        val current = _uiState.value.activeTab
+        if (tab == VnaTab.ABOUT && current != VnaTab.ABOUT) {
+            lastNonAboutTab = current
+        } else if (tab != VnaTab.ABOUT) {
+            lastNonAboutTab = tab
+        }
         _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun navigateBackFromAbout() {
+        if (_uiState.value.activeTab == VnaTab.ABOUT) {
+            _uiState.update { it.copy(activeTab = lastNonAboutTab) }
+        }
     }
 
     fun toggleThemeMode() {

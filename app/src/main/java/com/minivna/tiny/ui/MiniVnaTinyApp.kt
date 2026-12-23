@@ -3,6 +3,7 @@ package com.minivna.tiny.ui
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -26,7 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.DropdownMenu
@@ -55,6 +59,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -70,6 +75,7 @@ import com.minivna.tiny.storage.VnaThemeMode
 import com.minivna.tiny.ui.components.NavQuickAccessButtons
 import com.minivna.tiny.ui.components.StorageLocationDialog
 import com.minivna.tiny.ui.format.RfFormatters
+import com.minivna.tiny.ui.screens.AboutScreen
 import com.minivna.tiny.ui.screens.AntennaCheckScreen
 import com.minivna.tiny.ui.screens.CableScreen
 import com.minivna.tiny.ui.screens.CalibrationScreen
@@ -113,6 +119,10 @@ fun MiniVnaTinyApp(
     val graphicsLayer = rememberGraphicsLayer()
     var showStorageDialog by remember { mutableStateOf(false) }
     var pendingStoragePickerType by remember { mutableStateOf<StorageMediaType?>(null) }
+
+    BackHandler(enabled = state.activeTab == VnaTab.ABOUT) {
+        viewModel.navigateBackFromAbout()
+    }
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage ?: return@LaunchedEffect
@@ -196,8 +206,6 @@ fun MiniVnaTinyApp(
                         state = state,
                         isLandscape = isLandscape,
                         viewModel = viewModel,
-                        onPickStorageFolder = launchFolderPicker,
-                        onResetStorageFolder = viewModel::resetStorageFolder,
                         onImportCalJson = {
                             importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                         },
@@ -215,6 +223,7 @@ fun MiniVnaTinyApp(
                         exportActions = exportActions,
                         onOpenStorageSettings = { showStorageDialog = true },
                         onLoadSweepFile = { importSweepLauncher.launch(arrayOf("*/*")) },
+                        onOpenAbout = { viewModel.selectTab(VnaTab.ABOUT) },
                     )
                     VerticalDivider(color = colors.surfaceBorder)
                     Column(
@@ -249,6 +258,7 @@ fun MiniVnaTinyApp(
                         exportActions = exportActions,
                         onOpenStorageSettings = { showStorageDialog = true },
                         onLoadSweepFile = { importSweepLauncher.launch(arrayOf("*/*")) },
+                        onOpenAbout = { viewModel.selectTab(VnaTab.ABOUT) },
                     )
                     if (state.isScanning) {
                         LinearProgressIndicator(
@@ -288,8 +298,6 @@ private fun ActiveTabContent(
     state: VnaUiState,
     isLandscape: Boolean,
     viewModel: VnaViewModel,
-    onPickStorageFolder: (StorageMediaType) -> Unit,
-    onResetStorageFolder: (StorageMediaType) -> Unit,
     onImportCalJson: () -> Unit,
 ) {
     when (state.activeTab) {
@@ -301,8 +309,6 @@ private fun ActiveTabContent(
             onRefreshInfo = { viewModel.refreshDeviceInfo(showFeedback = true) },
             onSelectVirtualDut = viewModel::setVirtualDut,
             onAutoCalSim = viewModel::autoCalibrateSimulator,
-            onPickStorageFolder = onPickStorageFolder,
-            onResetStorageFolder = onResetStorageFolder,
             onClearThermalHistory = viewModel::clearThermalHistory,
             onNavigateTab = viewModel::selectTab,
             modifier = Modifier.fillMaxSize(),
@@ -450,6 +456,10 @@ private fun ActiveTabContent(
             onOpenBandDetail = viewModel::openBandInAntennaCheck,
             modifier = Modifier.fillMaxSize(),
         )
+
+        VnaTab.ABOUT -> AboutScreen(
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
@@ -462,6 +472,7 @@ private fun PortraitNavStrip(
     exportActions: List<Pair<String, () -> Unit>>,
     onOpenStorageSettings: () -> Unit,
     onLoadSweepFile: () -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     val colors = VnaTheme.colors
 
@@ -480,7 +491,6 @@ private fun PortraitNavStrip(
         ) {
             DeviceNavButton(
                 state = state,
-                selected = state.activeTab == VnaTab.DEVICE,
                 onClick = { onSelectTab(VnaTab.DEVICE) },
             )
 
@@ -494,14 +504,17 @@ private fun PortraitNavStrip(
             NavQuickAccessButtons(
                 onScreenshot = onScreenshot,
                 exportActions = exportActions,
-                onOpenStorageSettings = onOpenStorageSettings,
+                onOpenStorageSettings = null,
                 isVertical = false,
                 onLoadSweepFile = onLoadSweepFile,
             )
 
-            ThemeIconButton(
+            OverflowMenuButton(
                 themeMode = state.themeMode,
+                isAboutActive = state.activeTab == VnaTab.ABOUT,
                 onToggleTheme = onToggleTheme,
+                onOpenStorageSettings = onOpenStorageSettings,
+                onOpenAbout = onOpenAbout,
             )
         }
     }
@@ -516,6 +529,7 @@ private fun LandscapeNavRail(
     exportActions: List<Pair<String, () -> Unit>>,
     onOpenStorageSettings: () -> Unit,
     onLoadSweepFile: () -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     val colors = VnaTheme.colors
 
@@ -534,7 +548,6 @@ private fun LandscapeNavRail(
         ) {
             DeviceNavButton(
                 state = state,
-                selected = state.activeTab == VnaTab.DEVICE,
                 onClick = { onSelectTab(VnaTab.DEVICE) },
                 isLandscapeRail = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -554,14 +567,17 @@ private fun LandscapeNavRail(
             NavQuickAccessButtons(
                 onScreenshot = onScreenshot,
                 exportActions = exportActions,
-                onOpenStorageSettings = onOpenStorageSettings,
+                onOpenStorageSettings = null,
                 isVertical = true,
                 onLoadSweepFile = onLoadSweepFile,
             )
 
-            ThemeIconButton(
+            OverflowMenuButton(
                 themeMode = state.themeMode,
+                isAboutActive = state.activeTab == VnaTab.ABOUT,
                 onToggleTheme = onToggleTheme,
+                onOpenStorageSettings = onOpenStorageSettings,
+                onOpenAbout = onOpenAbout,
             )
         }
     }
@@ -667,7 +683,6 @@ private fun ScreenSelectorDropdown(
 @Composable
 private fun DeviceNavButton(
     state: VnaUiState,
-    selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isLandscapeRail: Boolean = false,
@@ -682,13 +697,17 @@ private fun DeviceNavButton(
     val tempText = thermal.tempC?.let { "${RfFormatters.formatFixed(it, 1)}°C" } ?: "—°C"
     val rateText = ThermalStability.formatCompactRate(thermal.rateCPerMin)
     val tempColor = colors.thermalColor(thermal.state)
+    val hasTemp = thermal.tempC != null
+    val readoutColor = when {
+        !hasTemp || thermal.state == ThermalState.UNKNOWN -> colors.textPrimary
+        colors.isDark -> lerp(tempColor, Color.White, 0.35f)
+        else -> lerp(tempColor, Color.Black, 0.32f)
+    }
+
     Surface(
-        color = if (selected) colors.primaryAccent.copy(alpha = 0.18f) else colors.surfaceVariant,
+        color = colors.surfaceVariant,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) colors.primaryAccent else colors.surfaceBorder,
-        ),
+        border = BorderStroke(1.dp, colors.surfaceBorder),
         modifier = modifier
             .height(if (isLandscapeRail) 56.dp else 42.dp)
             .clip(RoundedCornerShape(8.dp))
@@ -698,7 +717,7 @@ private fun DeviceNavButton(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -713,7 +732,7 @@ private fun DeviceNavButton(
                     Icon(
                         imageVector = Icons.Rounded.Usb,
                         contentDescription = "Device Info",
-                        tint = if (selected) colors.primaryAccent else colors.textPrimary,
+                        tint = colors.textPrimary,
                         modifier = Modifier.size(15.dp),
                     )
                     if (thermal.calibrationWarning) {
@@ -725,42 +744,40 @@ private fun DeviceNavButton(
                         )
                     }
                 }
-                Spacer(Modifier.height(1.dp))
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Spacer(Modifier.height(2.dp))
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (thermal.tempC != null) tempColor.copy(alpha = 0.16f) else Color.Transparent)
-                        .padding(horizontal = 1.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = tempText,
-                        fontSize = 9.sp,
-                        lineHeight = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = FontFamily.Monospace,
-                        color = tempColor.copy(alpha = 0.9f),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Text(
-                        text = rateText,
-                        fontSize = 9.sp,
-                        lineHeight = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = tempColor,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                        .width(28.dp)
+                        .height(1.dp)
+                        .background(colors.surfaceBorder),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = tempText,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    color = readoutColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    text = rateText,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = readoutColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -779,7 +796,7 @@ private fun DeviceNavButton(
                         Icon(
                             imageVector = Icons.Rounded.Usb,
                             contentDescription = "Device Info",
-                            tint = if (selected) colors.primaryAccent else colors.textPrimary,
+                            tint = colors.textPrimary,
                             modifier = Modifier.size(15.dp),
                         )
                     }
@@ -792,20 +809,22 @@ private fun DeviceNavButton(
                         )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(22.dp)
+                        .background(colors.surfaceBorder),
+                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(if (thermal.tempC != null) tempColor.copy(alpha = 0.16f) else Color.Transparent)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
                     Text(
                         text = tempText,
                         fontSize = 9.5.sp,
                         lineHeight = 11.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
-                        color = tempColor.copy(alpha = 0.9f),
+                        color = readoutColor,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -815,7 +834,7 @@ private fun DeviceNavButton(
                         lineHeight = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
-                        color = tempColor,
+                        color = readoutColor,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -826,27 +845,96 @@ private fun DeviceNavButton(
 }
 
 @Composable
-private fun ThemeIconButton(
+private fun OverflowMenuButton(
     themeMode: VnaThemeMode,
+    isAboutActive: Boolean,
     onToggleTheme: () -> Unit,
+    onOpenStorageSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     val colors = VnaTheme.colors
     val isDark = themeMode == VnaThemeMode.DARK
-    Surface(
-        color = colors.surfaceVariant,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, colors.surfaceBorder),
-        modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable { onToggleTheme() },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                contentDescription = if (isDark) "Switch to Sunlight Light Mode" else "Switch to Night Dark Mode",
-                tint = if (isDark) colors.tertiaryAccent else colors.primaryAccent,
-                modifier = Modifier.size(20.dp),
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Box {
+        Surface(
+            color = if (isAboutActive) colors.primaryAccent.copy(alpha = 0.18f) else colors.surfaceVariant,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(
+                width = if (isAboutActive) 1.5.dp else 1.dp,
+                color = if (isAboutActive) colors.primaryAccent else colors.surfaceBorder,
+            ),
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { menuOpen = true },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "More Options",
+                    tint = if (isAboutActive) colors.primaryAccent else colors.textPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Text(if (isDark) "Sunlight Light Mode" else "Night Dark Mode")
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        tint = if (isDark) colors.tertiaryAccent else colors.primaryAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = {
+                    menuOpen = false
+                    onToggleTheme()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Storage Folders…") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = {
+                    menuOpen = false
+                    onOpenStorageSettings()
+                },
+            )
+            HorizontalDivider(color = colors.surfaceBorder)
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "About",
+                        fontWeight = if (isAboutActive) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isAboutActive) colors.primaryAccent else colors.textPrimary,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = if (isAboutActive) colors.primaryAccent else colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = {
+                    menuOpen = false
+                    onOpenAbout()
+                },
             )
         }
     }
@@ -873,6 +961,7 @@ private fun buildContextualExports(
         "Save Antenna CSV" to viewModel::saveAntennaCsv,
         "Save Touchstone (.s1p)" to viewModel::saveAntennaTouchstone,
     )
+    VnaTab.ABOUT -> emptyList()
     else -> buildList {
         if (viewModel.exportS11CsvOrNull() != null) {
             add("Save S11 CSV" to viewModel::saveS11Csv)
@@ -924,6 +1013,34 @@ private fun PortraitNavStripPinnedCablePreview() {
             exportActions = emptyList(),
             onOpenStorageSettings = {},
             onLoadSweepFile = {},
+            onOpenAbout = {},
+        )
+    }
+}
+
+@Preview(name = "Portrait Nav Strip (Device Info + dT Light)", device = Devices.PHONE)
+@Composable
+private fun PortraitNavStripLightPreview() {
+    VnaTheme(darkTheme = false) {
+        PortraitNavStrip(
+            state = VnaUiState(
+                activeTab = VnaTab.DEVICE,
+                connectionKind = ConnectionKind.USB,
+                tempC = 47.0,
+                thermalStatus = ThermalStatus(
+                    tempC = 47.0,
+                    state = ThermalState.STABLE,
+                    rateCPerMin = 0.08,
+                    isConverged = true,
+                ),
+            ),
+            onSelectTab = {},
+            onToggleTheme = {},
+            onScreenshot = {},
+            exportActions = emptyList(),
+            onOpenStorageSettings = {},
+            onLoadSweepFile = {},
+            onOpenAbout = {},
         )
     }
 }
@@ -950,6 +1067,7 @@ private fun LandscapeNavRailPreview() {
                 exportActions = emptyList(),
                 onOpenStorageSettings = {},
                 onLoadSweepFile = {},
+                onOpenAbout = {},
             )
         }
     }

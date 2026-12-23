@@ -1,4 +1,4 @@
-package com.byteneumann.minivnatinygui
+package io.github.byteneumann.minivnatinygui
 
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver

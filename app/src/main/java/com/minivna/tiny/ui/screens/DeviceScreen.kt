@@ -22,13 +22,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,10 +47,8 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.byteneumann.minivnatinygui.R
+import io.github.byteneumann.minivnatinygui.R
 import com.minivna.tiny.dsp.CalibrationBlocks
-import com.minivna.tiny.storage.StorageMediaType
-import com.minivna.tiny.storage.StorageSettings
 import com.minivna.tiny.transport.VirtualDut
 import com.minivna.tiny.ui.charts.ThermalHistoryChart
 import com.minivna.tiny.ui.components.BadgeTone
@@ -81,8 +76,6 @@ fun DeviceScreen(
     onRefreshInfo: () -> Unit,
     onSelectVirtualDut: (VirtualDut) -> Unit,
     onAutoCalSim: () -> Unit,
-    onPickStorageFolder: (StorageMediaType) -> Unit,
-    onResetStorageFolder: (StorageMediaType) -> Unit,
     onClearThermalHistory: () -> Unit,
     onNavigateTab: (VnaTab) -> Unit,
     modifier: Modifier = Modifier,
@@ -114,10 +107,9 @@ fun DeviceScreen(
                         onSelectVirtualDut = onSelectVirtualDut,
                         onAutoCalSim = onAutoCalSim,
                     )
-                    StorageLocationCard(
+                    TelemetryCalSection(
                         state = state,
-                        onPickStorageFolder = onPickStorageFolder,
-                        onResetStorageFolder = onResetStorageFolder,
+                        onNavigateCal = { onNavigateTab(VnaTab.CALIBRATION) },
                     )
                 }
                 Column(
@@ -127,10 +119,6 @@ fun DeviceScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TelemetryCalSection(
-                        state = state,
-                        onNavigateCal = { onNavigateTab(VnaTab.CALIBRATION) },
-                    )
                     ThermalWarmupCard(
                         state = state,
                         onClear = onClearThermalHistory,
@@ -160,11 +148,6 @@ fun DeviceScreen(
                 ThermalWarmupCard(
                     state = state,
                     onClear = onClearThermalHistory,
-                )
-                StorageLocationCard(
-                    state = state,
-                    onPickStorageFolder = onPickStorageFolder,
-                    onResetStorageFolder = onResetStorageFolder,
                 )
                 Spacer(Modifier.weight(1f))
             }
@@ -601,81 +584,6 @@ private fun ThermalWarmupCard(
 }
 
 @Composable
-private fun StorageLocationCard(
-    state: VnaUiState,
-    onPickStorageFolder: (StorageMediaType) -> Unit,
-    onResetStorageFolder: (StorageMediaType) -> Unit,
-) {
-    val colors = VnaTheme.colors
-    VnaSectionCard(title = "Storage Folders") {
-        StorageMediaType.entries.forEachIndexed { idx, type ->
-            val isCustom = state.storageSettings.isCustom(type)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${type.label} (${type.extensionsHint})",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = state.storageSettings.pathFor(type),
-                        fontSize = 11.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (isCustom) colors.primaryAccent else colors.textMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                OutlinedButton(
-                    onClick = { onPickStorageFolder(type) },
-                    shape = VnaButtonShape,
-                    modifier = Modifier.height(32.dp),
-                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(" Select…", fontSize = 12.sp, maxLines = 1)
-                }
-                if (isCustom) {
-                    Surface(
-                        color = colors.surfaceVariant,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, colors.surfaceBorder),
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clickable { onResetStorageFolder(type) },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Reset ${type.label} to default",
-                                tint = colors.errorRed,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-            }
-            if (idx < StorageMediaType.entries.lastIndex) {
-                HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
-            }
-        }
-    }
-}
-
-@Composable
 private fun MetricTile(
     label: String,
     value: String,
@@ -724,10 +632,6 @@ private fun previewDeviceState(): VnaUiState {
         tempC = history.last().tempC,
         thermalStatus = ThermalStability.evaluate(history),
         thermalHistory = history,
-        storageSettings = StorageSettings(
-            screenshotsTreeUri = "content://com.android.externalstorage.documents/tree/primary%3APictures%2FVNA-Shots",
-            screenshotsFolderDisplay = "Internal Storage / Pictures / VNA-Shots",
-        ),
     )
 }
 
@@ -744,8 +648,6 @@ private fun DeviceScreenPreview() {
                 onRefreshInfo = {},
                 onSelectVirtualDut = {},
                 onAutoCalSim = {},
-                onPickStorageFolder = {},
-                onResetStorageFolder = {},
                 onClearThermalHistory = {},
                 onNavigateTab = {},
             )
@@ -770,8 +672,6 @@ private fun DeviceScreenLandscapePreview() {
                 onRefreshInfo = {},
                 onSelectVirtualDut = {},
                 onAutoCalSim = {},
-                onPickStorageFolder = {},
-                onResetStorageFolder = {},
                 onClearThermalHistory = {},
                 onNavigateTab = {},
             )
@@ -792,8 +692,6 @@ private fun DeviceScreenLightPreview() {
                 onRefreshInfo = {},
                 onSelectVirtualDut = {},
                 onAutoCalSim = {},
-                onPickStorageFolder = {},
-                onResetStorageFolder = {},
                 onClearThermalHistory = {},
                 onNavigateTab = {},
             )

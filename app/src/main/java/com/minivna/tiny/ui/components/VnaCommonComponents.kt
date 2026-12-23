@@ -1185,8 +1185,8 @@ private fun buildHalfSpaceText(
 fun NavQuickAccessButtons(
     onScreenshot: () -> Unit,
     exportActions: List<Pair<String, () -> Unit>>,
-    onOpenStorageSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenStorageSettings: (() -> Unit)? = null,
     isVertical: Boolean = false,
     onLoadSweepFile: (() -> Unit)? = null,
 ) {
@@ -1323,17 +1323,19 @@ fun NavQuickAccessButtons(
                     },
                 )
             }
-            HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text("Storage Folders…") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                onClick = {
-                    exportMenuOpen = false
-                    onOpenStorageSettings()
-                },
-            )
+            if (onOpenStorageSettings != null) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Storage Folders…") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    onClick = {
+                        exportMenuOpen = false
+                        onOpenStorageSettings()
+                    },
+                )
+            }
         }
     }
 }

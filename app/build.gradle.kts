@@ -4,13 +4,13 @@ plugins {
 }
 
 android {
-    namespace = "com.byteneumann.minivnatinygui"
+    namespace = "io.github.byteneumann.minivnatinygui"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.byteneumann.minivnatinygui"
+        applicationId = "io.github.byteneumann.minivnatinygui"
         minSdk = 24
         targetSdk = 37
         versionCode = 2

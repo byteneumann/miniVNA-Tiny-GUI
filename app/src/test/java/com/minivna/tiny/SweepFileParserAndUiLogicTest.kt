@@ -1468,9 +1468,17 @@ class SweepFileParserAndUiLogicTest {
     }
 
     @Test
-    fun `device tab exposes Device Info title`() {
+    fun `device and about tabs expose expected titles and version formatting`() {
         assertEquals("Device Info", VnaTab.DEVICE.title)
         assertEquals("Device", VnaTab.DEVICE.shortTitle)
+        assertEquals("About", VnaTab.ABOUT.title)
+        assertEquals("About", VnaTab.ABOUT.shortTitle)
+        val info = com.minivna.tiny.ui.screens.AboutAppInfo(
+            versionName = "1.1",
+            versionCode = 2L,
+            applicationId = "io.github.byteneumann.minivnatinygui",
+        )
+        assertEquals("1.1 (2)", info.formatVersionLabel())
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {
