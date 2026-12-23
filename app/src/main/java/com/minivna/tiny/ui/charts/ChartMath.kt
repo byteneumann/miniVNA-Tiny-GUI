@@ -66,6 +66,8 @@ object ChartMath {
 
     const val MARKER_DRAG_SPEED_FACTOR: Float = 0.35f
     const val MARKER_HIT_RADIUS_DP: Float = 48f
+    const val AUTO_BOTTOM_PAD_FRACTION: Double = 0.08
+    const val AUTO_TOP_PAD_FRACTION: Double = 0.22
 
     fun hasExceededDragThreshold(dx: Float, thresholdPx: Float): Boolean =
         abs(dx) >= thresholdPx
@@ -114,17 +116,24 @@ object ChartMath {
         return out
     }
 
-    /**
-     * Returns a clean symmetric axis half-range (e.g., 2, 4, 5, 10, 20) for centered ΔT axes.
-     */
-    fun niceSymmetricLimit(maxAbs: Double, minLimit: Double = 2.0): Double {
-        val padded = max(minLimit, if (maxAbs.isFinite()) maxAbs * 1.08 else minLimit)
-        val candidates = listOf(2.0, 4.0, 5.0, 10.0, 20.0)
-        for (c in candidates) {
-            if (c >= padded && c >= minLimit) return c
-        }
-        return niceStep(padded * 2.0, 4) * 2.0
-    }
+    private val ANGLE_OFFSETS_RAD = doubleArrayOf(
+        0.0,
+        Math.toRadians(22.5),
+        Math.toRadians(-22.5),
+        Math.toRadians(45.0),
+        Math.toRadians(-45.0),
+        Math.toRadians(67.5),
+        Math.toRadians(-67.5),
+        Math.toRadians(90.0),
+        Math.toRadians(-90.0),
+        Math.toRadians(112.5),
+        Math.toRadians(-112.5),
+        Math.toRadians(135.0),
+        Math.toRadians(-135.0),
+        Math.toRadians(157.5),
+        Math.toRadians(-157.5),
+        Math.toRadians(180.0),
+    )
 
     /**
      * Finds a non-overlapping pill rect near `(anchorX, anchorY)`, trying a near ring first
@@ -149,24 +158,6 @@ object ChartMath {
         val len = hypot(dx, dy)
         val (ux, uy) = if (len > 4f) (dx / len) to (dy / len) else (0.7071f to -0.7071f)
 
-        val angleOffsetsRad = listOf(
-            0.0,
-            Math.toRadians(22.5),
-            Math.toRadians(-22.5),
-            Math.toRadians(45.0),
-            Math.toRadians(-45.0),
-            Math.toRadians(67.5),
-            Math.toRadians(-67.5),
-            Math.toRadians(90.0),
-            Math.toRadians(-90.0),
-            Math.toRadians(112.5),
-            Math.toRadians(-112.5),
-            Math.toRadians(135.0),
-            Math.toRadians(-135.0),
-            Math.toRadians(157.5),
-            Math.toRadians(-157.5),
-            Math.toRadians(180.0),
-        )
         val minLeft = 2f
         val maxLeft = (boundsW - badgeW - 2f).coerceAtLeast(minLeft)
         val minTop = 2f
@@ -186,7 +177,7 @@ object ChartMath {
         }
 
         val nearClearance = (nearOffsetPx * 0.35f).coerceIn(4f, 8f)
-        for (ang in angleOffsetsRad) {
+        for (ang in ANGLE_OFFSETS_RAD) {
             val c = cos(ang).toFloat()
             val s = sin(ang).toFloat()
             val rx = ux * c - uy * s
@@ -201,7 +192,7 @@ object ChartMath {
         val maxDist = hypot(boundsW, boundsH)
         for (ringIdx in 0..10) {
             if (ringIdx > 0 && farOffsetPx + ringIdx * ringStep > maxDist) break
-            for (ang in angleOffsetsRad) {
+            for (ang in ANGLE_OFFSETS_RAD) {
                 val c = cos(ang).toFloat()
                 val s = sin(ang).toFloat()
                 val rx = ux * c - uy * s
@@ -301,7 +292,7 @@ object ChartMath {
         var fixedMin: Double? = null
         var fixedMax: Double? = null
         var softMax: Double? = null
-        val vals = mutableListOf<Double>()
+        var finiteCount = 0
 
         for (t in active) {
             if (t.fixedMin != null) fixedMin = t.fixedMin
@@ -311,16 +302,25 @@ object ChartMath {
             }
             for (v in t.values) {
                 if (v.isFinite()) {
-                    vals.add(v)
+                    finiteCount++
                     if (v < minVal) minVal = v
                     if (v > maxVal) maxVal = v
                 }
             }
         }
 
-        if (!minVal.isFinite() || !maxVal.isFinite()) return AxisRange(0.0, 1.0)
+        if (finiteCount == 0 || !minVal.isFinite() || !maxVal.isFinite()) return AxisRange(0.0, 1.0)
 
-        if (softMax != null && vals.isNotEmpty()) {
+        if (softMax != null) {
+            val vals = DoubleArray(finiteCount)
+            var idx = 0
+            for (t in active) {
+                for (v in t.values) {
+                    if (v.isFinite()) {
+                        vals[idx++] = v
+                    }
+                }
+            }
             vals.sort()
             val p10 = vals[floor(0.1 * (vals.size - 1)).toInt()]
             val p95 = vals[floor(0.95 * (vals.size - 1)).toInt()]
@@ -358,9 +358,9 @@ object ChartMath {
                 }
             }
         } else {
-            val pad = (maxVal - minVal) * 0.08
-            if (fixedMin == null) minVal -= pad
-            if (fixedMax == null) maxVal += pad
+            val rawSpan = maxVal - minVal
+            if (fixedMin == null) minVal -= rawSpan * AUTO_BOTTOM_PAD_FRACTION
+            if (fixedMax == null) maxVal += rawSpan * AUTO_TOP_PAD_FRACTION
         }
 
         return AxisRange(min = minVal, max = maxVal)

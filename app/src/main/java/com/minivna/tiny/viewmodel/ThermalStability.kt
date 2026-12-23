@@ -5,14 +5,15 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.pow
 
-enum class ThermalState(val shortLabel: String) {
-    UNKNOWN("—"),
-    COLD("Cold"),
-    WARMING("Warming"),
-    READY("Ready"),
-    STABLE("Stable"),
+enum class ThermalState {
+    UNKNOWN,
+    WARMING,
+    READY,
+    STABLE,
 }
 
 data class TempSample(
@@ -24,7 +25,6 @@ data class ThermalStatus(
     val tempC: Double? = null,
     val state: ThermalState = ThermalState.UNKNOWN,
     val rateCPerMin: Double? = null,
-    val isConverged: Boolean = false,
     val s11CalTempC: Double? = null,
     val s21CalTempC: Double? = null,
     val s11CalDeltaC: Double? = null,
@@ -60,11 +60,11 @@ data class ThermalPlotPoint(
  * `T(t) = 20.3000 + 10.0510·(1 - exp(-t/94.3707)) + 17.2447·(1 - exp(-t/469.0488))`
  * (equilibrium ≈ 47.5957 °C).
  *
- * Rate-based usability states (`|dT/dt|` in °C/min):
+ * Rate-based usability states (`|dT/dt|` in K/min, equivalent to °C/min):
+ * - UNKNOWN: empty history or insufficient rate span (`< 20 s`)
  * - STABLE: `|dT/dt| < 0.2`
  * - READY: `|dT/dt| < 0.5`
- * - WARMING: `|dT/dt| < 2.0`
- * - COLD: else (including `|dT/dt| >= 2.0` or insufficient rate span)
+ * - WARMING: `|dT/dt| >= 0.5`
  *
  * Orthogonal calibration warning:
  * - CALIBRATION_WARNING: `|T - T_calibration| > 2.0 °C`
@@ -77,7 +77,6 @@ object ThermalStability {
     const val MODEL_SLOW_TAU_SEC = 469.0488
     const val MODEL_EQUILIBRIUM_C = MODEL_T0_C + MODEL_FAST_AMP_C + MODEL_SLOW_AMP_C
 
-    const val WARMING_MAX_RATE_C_PER_MIN = 2.0
     const val READY_MAX_RATE_C_PER_MIN = 0.5
     const val STABLE_MAX_RATE_C_PER_MIN = 0.2
     const val CAL_TEMP_WARNING_DELTA_C = 2.0
@@ -85,12 +84,8 @@ object ThermalStability {
     const val HISTORY_WINDOW_MS = 2_700_000L
     const val RATE_WINDOW_MS = 120_000L
     const val MIN_RATE_SPAN_MS = 20_000L
-    const val MIN_CONVERGE_SPAN_MS = 60_000L
     const val MAX_HISTORY_SAMPLES = 540
-
-    private val NICE_RATE_CEILINGS = doubleArrayOf(
-        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0,
-    )
+    const val LOG_RATE_MIN_C_PER_MIN = 0.01
 
     fun fittedModelTempC(elapsedSec: Double): Double {
         val t = elapsedSec.coerceAtLeast(0.0)
@@ -174,18 +169,14 @@ object ThermalStability {
         s21CalTempC: Double? = null,
     ): ThermalStatus {
         val latest = history[endIndex]
-        val (rateCPerMin, spanMs) = estimateRateCPerMin(history, endIndex)
+        val (rateCPerMin, _) = estimateRateCPerMin(history, endIndex)
         val absRate = rateCPerMin?.let { abs(it) }
-        val isConverged = spanMs >= MIN_CONVERGE_SPAN_MS &&
-            absRate != null &&
-            absRate < STABLE_MAX_RATE_C_PER_MIN
 
         val state = when {
             absRate == null -> ThermalState.UNKNOWN
             absRate < STABLE_MAX_RATE_C_PER_MIN -> ThermalState.STABLE
             absRate < READY_MAX_RATE_C_PER_MIN -> ThermalState.READY
-            absRate < WARMING_MAX_RATE_C_PER_MIN -> ThermalState.WARMING
-            else -> ThermalState.COLD
+            else -> ThermalState.WARMING
         }
 
         val s11Delta = calTempDeltaC(latest.tempC, s11CalTempC)
@@ -195,7 +186,6 @@ object ThermalStability {
             tempC = latest.tempC,
             state = state,
             rateCPerMin = rateCPerMin,
-            isConverged = isConverged,
             s11CalTempC = s11CalTempC,
             s21CalTempC = s21CalTempC,
             s11CalDeltaC = s11Delta,
@@ -263,19 +253,37 @@ object ThermalStability {
         return minT to max(minT + 10.0, maxT)
     }
 
-    private fun niceRateCeiling(value: Double): Double {
-        if (!value.isFinite() || value <= 0.0) return 1.0
-        return NICE_RATE_CEILINGS.firstOrNull { value <= it } ?: (ceil(value / 5.0) * 5.0)
-    }
-
     fun computeRateAxisRange(rates: List<Double>): Pair<Double, Double> {
         val finite = rates.filter { it.isFinite() }
-        if (finite.isEmpty()) return 0.0 to 2.0
-        val rawMin = finite.min()
-        val rawMax = finite.max()
-        val maxR = niceRateCeiling(max(rawMax, 1.0))
-        val minR = if (rawMin < -0.05) -niceRateCeiling(abs(rawMin)) else 0.0
-        return minR to max(minR + 0.5, maxR)
+        if (finite.isEmpty()) return LOG_RATE_MIN_C_PER_MIN to 10.0
+        val maxAbs = finite.maxOf { abs(it) }
+        val maxR = when {
+            maxAbs <= 1.0 -> 1.0
+            maxAbs <= 10.0 -> 10.0
+            else -> 10.0.pow(ceil(log10(maxAbs)))
+        }
+        return LOG_RATE_MIN_C_PER_MIN to maxR
+    }
+
+    fun computeLogRateTicks(minRate: Double, maxRate: Double): List<Double> {
+        val lo = minRate.coerceAtLeast(1e-6)
+        val hi = max(lo * 10.0, maxRate)
+        val startExp = ceil(log10(lo) - 1e-9).toInt()
+        val endExp = floor(log10(hi) + 1e-9).toInt()
+        val out = ArrayList<Double>((endExp - startExp + 1).coerceAtLeast(0))
+        for (exp in startExp..endExp) {
+            out.add(10.0.pow(exp.toDouble()))
+        }
+        return out
+    }
+
+    fun normalizedLogRateFraction(rateCPerMin: Double, minRate: Double, maxRate: Double): Double {
+        val lo = minRate.coerceAtLeast(1e-6)
+        val hi = max(lo * 10.0, maxRate)
+        val mag = abs(rateCPerMin).coerceIn(lo, hi)
+        val logLo = log10(lo)
+        val logHi = log10(hi)
+        return ((log10(mag) - logLo) / (logHi - logLo)).coerceIn(0.0, 1.0)
     }
 
     fun formatConsoleLogLine(elapsedSec: Double, status: ThermalStatus): String {
@@ -313,16 +321,15 @@ object ThermalStability {
         return when (status.state) {
             ThermalState.STABLE -> "$tempStr · Stable"
             ThermalState.READY -> "$tempStr · Ready"
-            ThermalState.COLD -> "$tempStr · Cold"
             ThermalState.WARMING -> {
                 if (status.rateCPerMin != null) {
-                    val rateStr = String.format(Locale.US, "%+.1fK/min", status.rateCPerMin)
+                    val rateStr = String.format(Locale.US, "%+.1f K/min", status.rateCPerMin)
                     "$tempStr · $rateStr"
                 } else {
                     "$tempStr · Warming"
                 }
             }
-            ThermalState.UNKNOWN -> "—"
+            ThermalState.UNKNOWN -> "$tempStr · Unknown"
         }
     }
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,16 +40,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.minivna.tiny.dsp.CableAnalysisResult
 import com.minivna.tiny.dsp.S11SweepResult
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.ui.charts.AxisSide
 import com.minivna.tiny.ui.charts.CartesianChart
 import com.minivna.tiny.ui.charts.CartesianChartData
 import com.minivna.tiny.ui.charts.ChartSeries
 import com.minivna.tiny.ui.components.CollapsibleExpertSection
 import com.minivna.tiny.ui.components.CompactCheckboxRow
+import com.minivna.tiny.ui.components.CompactIconActionButton
 import com.minivna.tiny.ui.components.CompactNumericField
 import com.minivna.tiny.ui.components.PresetDropdownButton
 import com.minivna.tiny.ui.components.VnaConfigDialog
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
 import com.minivna.tiny.viewmodel.CableMeasureMode
@@ -101,6 +103,7 @@ fun CableScreen(
     ) -> Unit,
     onMeasureCable: () -> Unit,
     modifier: Modifier = Modifier,
+    onStopSweep: () -> Unit = {},
 ) {
     val colors = VnaTheme.colors
     val sweep = state.cableSweep
@@ -133,6 +136,16 @@ fun CableScreen(
                     contentColor = colors.onPrimaryAccent,
                     onClick = onMeasureCable,
                 )
+                if (state.isScanning) {
+                    CompactIconActionButton(
+                        icon = Icons.Rounded.Stop,
+                        contentDescription = "Stop Sweep",
+                        enabled = true,
+                        containerColor = colors.errorRed,
+                        contentColor = colors.onErrorRed,
+                        onClick = onStopSweep,
+                    )
+                }
 
                 // Mode switch (Len vs VF)
                 Surface(

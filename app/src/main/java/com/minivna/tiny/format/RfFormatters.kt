@@ -1,13 +1,15 @@
-package com.minivna.tiny.ui.format
+package com.minivna.tiny.format
 
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.roundToLong
 
 object RfFormatters {
 
     const val HALF_SPACE: String = "\u2009"
+
+    fun parseDecimalOrNull(text: String): Double? =
+        text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
 
     fun formatFreq(hz: Long?): String {
         if (hz == null) return "—"
@@ -78,15 +80,6 @@ object RfFormatters {
         return raw.trim()
     }
 
-    fun formatGenFreqDisplay(freqMhz: Double): String {
-        val clamped = freqMhz.coerceIn(1.0, 3000.0)
-        val totalHz = (clamped * 1_000_000.0).roundToLong().coerceIn(1_000_000L, 3_000_000_000L)
-        val mhzInt = totalHz / 1_000_000L
-        val hzRem = (totalHz % 1_000_000L).toInt()
-        val fracStr = hzRem.toString().padStart(6, '0')
-        return "$mhzInt.${fracStr.substring(0, 3)} ${fracStr.substring(3)} MHz"
-    }
-
     fun formatGenFreqInput(freqHz: Long): String {
         val clamped = freqHz.coerceIn(1_000_000L, 3_000_000_000L)
         if (clamped % 1_000L == 0L) {
@@ -110,9 +103,4 @@ object RfFormatters {
         if (value.isFinite()) String.format(Locale.US, "%.${decimals}f", value) else "—"
 
     fun formatSwr(swr: Double): String = formatFixed(swr, 1)
-
-    fun formatFloorMhz(hz: Long): String {
-        val mhz = floor(hz / 1_000_000.0).toLong()
-        return "$mhz MHz"
-    }
 }

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,14 +48,14 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.minivna.tiny.dsp.CalBlockDef
 import com.minivna.tiny.dsp.CalScopeMode
 import com.minivna.tiny.dsp.CalibrationBlocks
+import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.DspConfig
 import com.minivna.tiny.dsp.FilterMode
 import com.minivna.tiny.dsp.TransmissionLineZizl
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.protocol.RawSample
 import com.minivna.tiny.protocol.RawScanBlock
 import com.minivna.tiny.protocol.ScanMode
@@ -71,10 +70,11 @@ import com.minivna.tiny.ui.components.PresetDropdownButton
 import com.minivna.tiny.ui.components.StatusBadge
 import com.minivna.tiny.ui.components.SweepConfigDialog
 import com.minivna.tiny.ui.components.VnaConfigDialog
+import com.minivna.tiny.ui.components.VnaConfirmDialog
 import com.minivna.tiny.ui.components.VnaSectionCard
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaButtonShape
 import com.minivna.tiny.ui.theme.VnaTheme
+import com.minivna.tiny.viewmodel.BandPreset
 import com.minivna.tiny.viewmodel.ThermalStability
 import com.minivna.tiny.viewmodel.ThermalState
 import com.minivna.tiny.viewmodel.ThermalStatus
@@ -92,7 +92,6 @@ enum class CalSubTab(val label: String) {
 fun CalibrationScreen(
     state: VnaUiState,
     isLandscape: Boolean,
-    zizlPreviewText: String,
     onSetS11ScopeMode: (CalScopeMode) -> Unit,
     onToggleS11Block: (String) -> Unit,
     onClearS11SelectedBlocks: () -> Unit,
@@ -251,49 +250,178 @@ fun CalibrationScreen(
         }
 
         when (subTab) {
-            CalSubTab.S11_SOL -> S11CalContent(
-                state = state,
-                isLandscape = isLandscape,
-                onSetScopeMode = onSetS11ScopeMode,
-                onToggleBlock = onToggleS11Block,
-                onOpenConfig = { showS11Config = true },
-                onApplyPreset = { start, stop, steps -> onUpdateS11CalParams(start, stop, steps, null) },
-                onMatchS11Tab = onMatchS11Tab,
-                onCaptureS11Standard = onCaptureS11Standard,
-                onStopSweep = onStopSweep,
-                onApplyS11Cal = onApplyS11Cal,
-                onClearSelectedBlocks = {
-                    val defs = CalibrationBlocks.orderedSelected(state.calS11SelectedBlockIds)
-                    pendingClearAction = CalClearAction.S11Selected(
-                        count = defs.size,
-                        summary = defs.joinToString(", ") { it.label },
-                    )
-                },
-                onClearS11Cal = { pendingClearAction = CalClearAction.S11All },
-                modifier = Modifier.weight(1f),
-            )
+            CalSubTab.S11_SOL -> {
+                val selectedDefs = CalibrationBlocks.orderedSelected(state.calS11SelectedBlockIds)
+                val isBlocks = state.rawCal.s11Mode == CalScopeMode.BLOCKS
+                val selectedCount = selectedDefs.size
+                val completeBlockIds = state.rawCal.completeS11BlockIds()
+                val isApplied = state.s11Cal != null && !state.s11CalPendingApply
+                val canApply = state.rawCal.canApplyS11()
+                val steps = listOf(
+                    CalStandardStepSpec(
+                        key = "short",
+                        stepNumber = 2,
+                        title = "Short Standard",
+                        guideText = "Connect Short to TX",
+                        selectedDoneCount = selectedDefs.count { state.rawCal.s11Blocks[it.id]?.short != null },
+                        latestBlock = selectedDefs.mapNotNull { state.rawCal.s11Blocks[it.id]?.short }.lastOrNull(),
+                        customBlock = state.rawCal.s11Custom.short,
+                    ),
+                    CalStandardStepSpec(
+                        key = "open",
+                        stepNumber = 3,
+                        title = "Open Standard",
+                        guideText = "Connect Open to TX",
+                        selectedDoneCount = selectedDefs.count { state.rawCal.s11Blocks[it.id]?.open != null },
+                        latestBlock = selectedDefs.mapNotNull { state.rawCal.s11Blocks[it.id]?.open }.lastOrNull(),
+                        customBlock = state.rawCal.s11Custom.open,
+                    ),
+                    CalStandardStepSpec(
+                        key = "load",
+                        stepNumber = 4,
+                        title = "50Ω Load Standard",
+                        guideText = "Connect 50Ω Load to TX",
+                        selectedDoneCount = selectedDefs.count { state.rawCal.s11Blocks[it.id]?.load != null },
+                        latestBlock = selectedDefs.mapNotNull { state.rawCal.s11Blocks[it.id]?.load }.lastOrNull(),
+                        customBlock = state.rawCal.s11Custom.load,
+                    ),
+                )
+                CalStandardTabContent(
+                    state = state,
+                    isLandscape = isLandscape,
+                    isS11 = true,
+                    scopeMode = state.rawCal.s11Mode,
+                    scopeTitle = "Scope & Range (TX Port)",
+                    captureCardTitle = "Capture S → O → L Standards",
+                    matchLabel = "Match S11",
+                    startMhz = state.calS11StartMhz,
+                    stopMhz = state.calS11StopMhz,
+                    stepsText = state.calS11Steps,
+                    overscansText = state.calS11Overscans,
+                    selectedBlockIds = state.calS11SelectedBlockIds,
+                    hasSelectedData = selectedDefs.any { state.rawCal.s11Blocks[it.id]?.hasAny() == true },
+                    completeBlockIds = completeBlockIds,
+                    hasAnyCaptured = state.rawCal.hasAnyS11() || state.s11Cal != null,
+                    canApply = canApply,
+                    isApplied = isApplied,
+                    applyStepNumber = 5,
+                    applyHelperText = when {
+                        !canApply && isBlocks -> "Capture Short, Open & 50Ω Load for at least 1 block before applying."
+                        !canApply -> "Complete Short, Open & 50Ω Load before applying calibration."
+                        isApplied && isBlocks -> {
+                            val cov = CalibrationBlocks.formatCoverageSummary(
+                                state.s11Cal.calibratedBlockIds(),
+                                state.s11Cal.startHz,
+                                state.s11Cal.stopHz,
+                            )
+                            "Active: $cov (${state.s11Cal.numSamples} pts). Sweeps outside full coverage run uncalibrated."
+                        }
+                        isApplied -> "S11 SOL calibration active (${state.s11Cal.numSamples} pts)."
+                        isBlocks -> "${completeBlockIds.size}/${CalibrationBlocks.ALL.size} complete block(s) ready. Tap Apply Calibration."
+                        else -> "All 3 SOL standards captured. Tap Apply Calibration to activate."
+                    },
+                    steps = steps,
+                    selectedCount = selectedCount,
+                    onSetScopeMode = onSetS11ScopeMode,
+                    onToggleBlock = onToggleS11Block,
+                    onOpenConfig = { showS11Config = true },
+                    onApplyPreset = { start, stop, pts -> onUpdateS11CalParams(start, stop, pts, null) },
+                    onMatch = onMatchS11Tab,
+                    onCaptureStandard = onCaptureS11Standard,
+                    onStopSweep = onStopSweep,
+                    onApplyCal = onApplyS11Cal,
+                    onClearSelectedBlocks = {
+                        pendingClearAction = CalClearAction.S11Selected(
+                            count = selectedDefs.size,
+                            summary = selectedDefs.joinToString(", ") { it.label },
+                        )
+                    },
+                    onClearAll = { pendingClearAction = CalClearAction.S11All },
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
-            CalSubTab.S21_THRU -> S21CalContent(
-                state = state,
-                isLandscape = isLandscape,
-                onSetScopeMode = onSetS21ScopeMode,
-                onToggleBlock = onToggleS21Block,
-                onOpenConfig = { showS21Config = true },
-                onApplyPreset = { start, stop, steps -> onUpdateS21CalParams(start, stop, steps, null) },
-                onMatchS21Tab = onMatchS21Tab,
-                onCaptureS21Standard = onCaptureS21Standard,
-                onStopSweep = onStopSweep,
-                onApplyS21Cal = onApplyS21Cal,
-                onClearSelectedBlocks = {
-                    val defs = CalibrationBlocks.orderedSelected(state.calS21SelectedBlockIds)
-                    pendingClearAction = CalClearAction.S21Selected(
-                        count = defs.size,
-                        summary = defs.joinToString(", ") { it.label },
-                    )
-                },
-                onClearS21Cal = { pendingClearAction = CalClearAction.S21All },
-                modifier = Modifier.weight(1f),
-            )
+            CalSubTab.S21_THRU -> {
+                val selectedDefs = CalibrationBlocks.orderedSelected(state.calS21SelectedBlockIds)
+                val isBlocks = state.rawCal.s21Mode == CalScopeMode.BLOCKS
+                val selectedCount = selectedDefs.size
+                val completeBlockIds = state.rawCal.completeS21BlockIds()
+                val isApplied = state.s21Cal != null && !state.s21CalPendingApply
+                val canApply = state.rawCal.canApplyS21()
+                val steps = listOf(
+                    CalStandardStepSpec(
+                        key = "topen",
+                        stepNumber = 2,
+                        title = "Open (Isolation)",
+                        guideText = "Leave TX & RX open / 50Ω",
+                        selectedDoneCount = selectedDefs.count { state.rawCal.s21Blocks[it.id]?.topen != null },
+                        latestBlock = selectedDefs.mapNotNull { state.rawCal.s21Blocks[it.id]?.topen }.lastOrNull(),
+                        customBlock = state.rawCal.s21Custom.topen,
+                    ),
+                    CalStandardStepSpec(
+                        key = "loop",
+                        stepNumber = 3,
+                        title = "Loop (Thru)",
+                        guideText = "Connect coax jumper TX–RX",
+                        selectedDoneCount = selectedDefs.count { state.rawCal.s21Blocks[it.id]?.loop != null },
+                        latestBlock = selectedDefs.mapNotNull { state.rawCal.s21Blocks[it.id]?.loop }.lastOrNull(),
+                        customBlock = state.rawCal.s21Custom.loop,
+                    ),
+                )
+                CalStandardTabContent(
+                    state = state,
+                    isLandscape = isLandscape,
+                    isS11 = false,
+                    scopeMode = state.rawCal.s21Mode,
+                    scopeTitle = "Thru-Isolation Scope (TX–RX)",
+                    captureCardTitle = "Capture S21 Standards",
+                    matchLabel = "Match S21",
+                    startMhz = state.calS21StartMhz,
+                    stopMhz = state.calS21StopMhz,
+                    stepsText = state.calS21Steps,
+                    overscansText = state.calS21Overscans,
+                    selectedBlockIds = state.calS21SelectedBlockIds,
+                    hasSelectedData = selectedDefs.any { state.rawCal.s21Blocks[it.id]?.hasAny() == true },
+                    completeBlockIds = completeBlockIds,
+                    hasAnyCaptured = state.rawCal.hasAnyS21() || state.s21Cal != null,
+                    canApply = canApply,
+                    isApplied = isApplied,
+                    applyStepNumber = 4,
+                    applyHelperText = when {
+                        !canApply && isBlocks -> "Capture Open (Iso) & Loop (Thru) for at least 1 block first."
+                        !canApply -> "Capture Open (Iso) & Loop (Thru) first to enable Apply."
+                        isApplied && isBlocks -> {
+                            val cov = CalibrationBlocks.formatCoverageSummary(
+                                state.s21Cal.calibratedBlockIds(),
+                                state.s21Cal.startHz,
+                                state.s21Cal.stopHz,
+                            )
+                            "Active: $cov (${state.s21Cal.numSamples} pts). Sweeps outside full coverage run uncalibrated."
+                        }
+                        isApplied -> "S21 Thru-Isolation calibration active (${state.s21Cal.numSamples} pts)."
+                        isBlocks -> "${completeBlockIds.size}/${CalibrationBlocks.ALL.size} complete block(s) ready. Tap Apply Calibration."
+                        else -> "Both S21 standards captured. Tap Apply Calibration to activate."
+                    },
+                    steps = steps,
+                    selectedCount = selectedCount,
+                    onSetScopeMode = onSetS21ScopeMode,
+                    onToggleBlock = onToggleS21Block,
+                    onOpenConfig = { showS21Config = true },
+                    onApplyPreset = { start, stop, pts -> onUpdateS21CalParams(start, stop, pts, null) },
+                    onMatch = onMatchS21Tab,
+                    onCaptureStandard = onCaptureS21Standard,
+                    onStopSweep = onStopSweep,
+                    onApplyCal = onApplyS21Cal,
+                    onClearSelectedBlocks = {
+                        pendingClearAction = CalClearAction.S21Selected(
+                            count = selectedDefs.size,
+                            summary = selectedDefs.joinToString(", ") { it.label },
+                        )
+                    },
+                    onClearAll = { pendingClearAction = CalClearAction.S21All },
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             CalSubTab.DSP_IQ -> DspIqContent(
                 state = state,
@@ -308,7 +436,6 @@ fun CalibrationScreen(
             CalSubTab.ZIZL -> ZizlCalContent(
                 state = state,
                 isLandscape = isLandscape,
-                zizlPreviewText = zizlPreviewText,
                 onUpdateZizl = onUpdateZizl,
                 modifier = Modifier.weight(1f),
             )
@@ -365,7 +492,6 @@ fun CalibrationScreen(
         CalClearConfirmDialog(
             action = action,
             state = state,
-            isLandscape = isLandscape,
             onDismiss = { pendingClearAction = null },
             onDiscardUnappliedS11 = {
                 pendingClearAction = null
@@ -399,14 +525,11 @@ private sealed interface CalClearAction {
 private fun CalClearConfirmDialog(
     action: CalClearAction,
     state: VnaUiState,
-    isLandscape: Boolean,
     onDismiss: () -> Unit,
     onDiscardUnappliedS11: () -> Unit,
     onDiscardUnappliedS21: () -> Unit,
     onConfirmDelete: () -> Unit,
 ) {
-    val colors = VnaTheme.colors
-    val maxDialogWidth = if (isLandscape) 520.dp else 400.dp
     val title: String
     val message: String
     val confirmLabel: String
@@ -463,113 +586,78 @@ private fun CalClearConfirmDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            color = colors.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, colors.surfaceBorder),
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .widthIn(max = maxDialogWidth)
-                .fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                )
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = VnaButtonShape,
-                        modifier = Modifier.height(34.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    ) {
-                        Text("Cancel", fontSize = 12.sp, maxLines = 1)
-                    }
-                    if (discardAction != null) {
-                        OutlinedButton(
-                            onClick = discardAction,
-                            shape = VnaButtonShape,
-                            modifier = Modifier.height(34.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        ) {
-                            Text("Discard Unapplied", fontSize = 12.sp, maxLines = 1)
-                        }
-                    }
-                    Button(
-                        onClick = onConfirmDelete,
-                        shape = VnaButtonShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.errorRed,
-                            contentColor = colors.onErrorRed,
-                        ),
-                        modifier = Modifier.height(34.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    ) {
-                        Text(confirmLabel, fontSize = 12.sp, maxLines = 1)
-                    }
-                }
-            }
-        }
-    }
+    VnaConfirmDialog(
+        title = title,
+        message = message,
+        confirmLabel = confirmLabel,
+        isDestructiveConfirm = true,
+        secondaryLabel = if (discardAction != null) "Discard Unapplied" else null,
+        onSecondaryAction = discardAction,
+        onConfirm = onConfirmDelete,
+        onDismiss = onDismiss,
+    )
 }
 
+private data class CalStandardStepSpec(
+    val key: String,
+    val stepNumber: Int,
+    val title: String,
+    val guideText: String,
+    val selectedDoneCount: Int,
+    val latestBlock: RawScanBlock?,
+    val customBlock: RawScanBlock?,
+)
+
 @Composable
-private fun S11CalContent(
+private fun CalStandardTabContent(
     state: VnaUiState,
     isLandscape: Boolean,
+    isS11: Boolean,
+    scopeMode: CalScopeMode,
+    scopeTitle: String,
+    captureCardTitle: String,
+    matchLabel: String,
+    startMhz: String,
+    stopMhz: String,
+    stepsText: String,
+    overscansText: String,
+    selectedBlockIds: Set<String>,
+    hasSelectedData: Boolean,
+    completeBlockIds: List<String>,
+    hasAnyCaptured: Boolean,
+    canApply: Boolean,
+    isApplied: Boolean,
+    applyStepNumber: Int,
+    applyHelperText: String,
+    steps: List<CalStandardStepSpec>,
+    selectedCount: Int,
     onSetScopeMode: (CalScopeMode) -> Unit,
     onToggleBlock: (String) -> Unit,
     onOpenConfig: () -> Unit,
     onApplyPreset: (String, String, String) -> Unit,
-    onMatchS11Tab: () -> Unit,
-    onCaptureS11Standard: (String) -> Unit,
+    onMatch: () -> Unit,
+    onCaptureStandard: (String) -> Unit,
     onStopSweep: () -> Unit,
-    onApplyS11Cal: () -> Unit,
+    onApplyCal: () -> Unit,
     onClearSelectedBlocks: () -> Unit,
-    onClearS11Cal: () -> Unit,
+    onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = VnaTheme.colors
-    val isBlocks = state.rawCal.s11Mode == CalScopeMode.BLOCKS
-    val selectedDefs = CalibrationBlocks.orderedSelected(state.calS11SelectedBlockIds)
-    val selectedCount = selectedDefs.size
+    val isBlocks = scopeMode == CalScopeMode.BLOCKS
     val totalBlocks = CalibrationBlocks.ALL.size
-    val completeBlockIds = state.rawCal.completeS11BlockIds()
-    val hasSelectedData = selectedDefs.any { state.rawCal.s11Blocks[it.id]?.hasAny() == true }
     val showClearSelected = isBlocks && hasSelectedData && selectedCount in 1 until totalBlocks
-
-    val shortSelDone = selectedDefs.count { state.rawCal.s11Blocks[it.id]?.short != null }
-    val openSelDone = selectedDefs.count { state.rawCal.s11Blocks[it.id]?.open != null }
-    val loadSelDone = selectedDefs.count { state.rawCal.s11Blocks[it.id]?.load != null }
-
-    val shortDone = if (isBlocks) selectedCount > 0 && shortSelDone == selectedCount else state.rawCal.s11Custom.short != null
-    val openDone = if (isBlocks) selectedCount > 0 && openSelDone == selectedCount else state.rawCal.s11Custom.open != null
-    val loadDone = if (isBlocks) selectedCount > 0 && loadSelDone == selectedCount else state.rawCal.s11Custom.load != null
-
-    val canApply = state.rawCal.canApplyS11()
-    val hasAnySol = state.rawCal.hasAnyS11() || state.s11Cal != null
-    val isApplied = state.s11Cal != null && !state.s11CalPendingApply
-    val customDoneCount = listOf(shortDone, openDone, loadDone).count { it }
     val captureBtnSuffix = if (isBlocks && selectedCount > 1) " ($selectedCount)" else ""
-    val canCapture = !state.isScanning && (!isBlocks || selectedCount > 0)
+    val canCapture = !state.isScanning &&
+        state.continuousMode == null &&
+        !state.isMultiBandRunning &&
+        (!isBlocks || selectedCount > 0)
+
+    val stepDoneFlags = steps.map { spec ->
+        if (isBlocks) selectedCount > 0 && spec.selectedDoneCount == selectedCount else spec.customBlock != null
+    }
+    val customDoneCount = stepDoneFlags.count { it }
+    val firstIncompleteIdx = stepDoneFlags.indexOfFirst { !it }
 
     fun blockStdSummary(count: Int, latestBlock: RawScanBlock?, guideText: String): String = when {
         count == 0 -> "$guideText · 0/$selectedCount selected"
@@ -585,34 +673,34 @@ private fun S11CalContent(
             ) {
                 CalStepBadge(stepNumber = 1, completed = !isBlocks || selectedCount > 0, active = false)
                 Text(
-                    text = "Scope & Range (TX Port)",
+                    text = scopeTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
             }
-            CalScopeModeToggle(mode = state.rawCal.s11Mode, onSelectMode = onSetScopeMode)
+            CalScopeModeToggle(mode = scopeMode, onSelectMode = onSetScopeMode)
             if (isBlocks) {
                 CalBlockGrid(
-                    selectedIds = state.calS11SelectedBlockIds,
+                    selectedIds = selectedBlockIds,
                     isLandscape = isLandscape,
-                    isS11 = true,
-                    s11Blocks = state.rawCal.s11Blocks,
-                    s21Blocks = emptyMap(),
+                    isS11 = isS11,
+                    s11Blocks = if (isS11) state.rawCal.s11Blocks else emptyMap(),
+                    s21Blocks = if (isS11) emptyMap() else state.rawCal.s21Blocks,
                     onToggleBlock = onToggleBlock,
                 )
                 RangeConfigPill(
-                    text = "$selectedCount/$totalBlocks selected · ${state.calS11Steps} pts/blk · ×${state.calS11Overscans} avg",
+                    text = "$selectedCount/$totalBlocks selected · $stepsText pts/blk · ×$overscansText avg",
                     onClick = onOpenConfig,
                 )
             } else {
                 CalBandPresetRow(
                     onSelectBand = { preset -> onApplyPreset(preset.startMhz, preset.stopMhz, preset.calSteps) },
-                    matchLabel = "Match S11",
-                    onMatch = onMatchS11Tab,
+                    matchLabel = matchLabel,
+                    onMatch = onMatch,
                 )
                 RangeConfigPill(
-                    text = "${state.calS11StartMhz}–${state.calS11StopMhz} MHz · ${state.calS11Steps} pts · ×${state.calS11Overscans} avg",
+                    text = "$startMhz–$stopMhz MHz · $stepsText pts · ×$overscansText avg",
                     onClick = onOpenConfig,
                 )
             }
@@ -620,10 +708,7 @@ private fun S11CalContent(
     }
 
     val captureCard: @Composable (Modifier) -> Unit = { mod ->
-        val latestShort = selectedDefs.mapNotNull { state.rawCal.s11Blocks[it.id]?.short }.lastOrNull()
-        val latestOpen = selectedDefs.mapNotNull { state.rawCal.s11Blocks[it.id]?.open }.lastOrNull()
-        val latestLoad = selectedDefs.mapNotNull { state.rawCal.s11Blocks[it.id]?.load }.lastOrNull()
-        VnaSectionCard(title = "Capture S → O → L Standards", modifier = mod) {
+        VnaSectionCard(title = captureCardTitle, modifier = mod) {
             if (state.isScanning && state.calActiveStandardLabel != null) {
                 CalBatchProgressRow(
                     label = state.calActiveStandardLabel,
@@ -632,44 +717,28 @@ private fun S11CalContent(
                 )
                 HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
             }
-            LinearCalStepRow(
-                stepNumber = 2,
-                title = "Short Standard",
-                guideText = "Connect Short to TX",
-                block = if (isBlocks) null else state.rawCal.s11Custom.short,
-                customStatusText = if (isBlocks) blockStdSummary(shortSelDone, latestShort, "Connect Short to TX") else null,
-                completedOverride = if (isBlocks) shortDone else null,
-                actionLabel = if (shortDone) "Recapture$captureBtnSuffix" else "Capture$captureBtnSuffix",
-                isNextStep = !shortDone,
-                enabled = canCapture,
-                onClick = { onCaptureS11Standard("short") },
-            )
-            HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
-            LinearCalStepRow(
-                stepNumber = 3,
-                title = "Open Standard",
-                guideText = "Connect Open to TX",
-                block = if (isBlocks) null else state.rawCal.s11Custom.open,
-                customStatusText = if (isBlocks) blockStdSummary(openSelDone, latestOpen, "Connect Open to TX") else null,
-                completedOverride = if (isBlocks) openDone else null,
-                actionLabel = if (openDone) "Recapture$captureBtnSuffix" else "Capture$captureBtnSuffix",
-                isNextStep = shortDone && !openDone,
-                enabled = canCapture,
-                onClick = { onCaptureS11Standard("open") },
-            )
-            HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
-            LinearCalStepRow(
-                stepNumber = 4,
-                title = "50Ω Load Standard",
-                guideText = "Connect 50Ω Load to TX",
-                block = if (isBlocks) null else state.rawCal.s11Custom.load,
-                customStatusText = if (isBlocks) blockStdSummary(loadSelDone, latestLoad, "Connect 50Ω Load to TX") else null,
-                completedOverride = if (isBlocks) loadDone else null,
-                actionLabel = if (loadDone) "Recapture$captureBtnSuffix" else "Capture$captureBtnSuffix",
-                isNextStep = shortDone && openDone && !loadDone,
-                enabled = canCapture,
-                onClick = { onCaptureS11Standard("load") },
-            )
+            steps.forEachIndexed { idx, spec ->
+                if (idx > 0) {
+                    HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
+                }
+                val done = stepDoneFlags[idx]
+                LinearCalStepRow(
+                    stepNumber = spec.stepNumber,
+                    title = spec.title,
+                    guideText = spec.guideText,
+                    block = if (isBlocks) null else spec.customBlock,
+                    customStatusText = if (isBlocks) {
+                        blockStdSummary(spec.selectedDoneCount, spec.latestBlock, spec.guideText)
+                    } else {
+                        null
+                    },
+                    completedOverride = if (isBlocks) done else null,
+                    actionLabel = if (done) "Recapture$captureBtnSuffix" else "Capture$captureBtnSuffix",
+                    isNextStep = idx == firstIncompleteIdx,
+                    enabled = canCapture,
+                    onClick = { onCaptureStandard(spec.key) },
+                )
+            }
         }
     }
 
@@ -678,27 +747,12 @@ private fun S11CalContent(
             isApplied -> "Active"
             canApply -> "Ready"
             isBlocks -> "${completeBlockIds.size}/$totalBlocks"
-            else -> "$customDoneCount/3"
+            else -> "$customDoneCount/${steps.size}"
         }
         val badgeTone = when {
             isApplied -> BadgeTone.OK
             canApply -> BadgeTone.WARN
             else -> BadgeTone.OFF
-        }
-        val helperText = when {
-            !canApply && isBlocks -> "Capture Short, Open & 50Ω Load for at least 1 block before applying."
-            !canApply -> "Complete Short, Open & 50Ω Load before applying calibration."
-            isApplied && isBlocks -> {
-                val cov = CalibrationBlocks.formatCoverageSummary(
-                    state.s11Cal.calibratedBlockIds(),
-                    state.s11Cal.startHz,
-                    state.s11Cal.stopHz,
-                )
-                "Active: $cov (${state.s11Cal.numSamples} pts). Sweeps outside full coverage run uncalibrated."
-            }
-            isApplied -> "S11 SOL calibration active (${state.s11Cal.numSamples} pts)."
-            isBlocks -> "${completeBlockIds.size}/$totalBlocks complete block(s) ready. Tap Apply Calibration."
-            else -> "All 3 SOL standards captured. Tap Apply Calibration to activate."
         }
         val applyLabel = when {
             isBlocks && completeBlockIds.isNotEmpty() -> "Apply (${completeBlockIds.size}/$totalBlocks)"
@@ -711,7 +765,7 @@ private fun S11CalContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CalStepBadge(
-                    stepNumber = 5,
+                    stepNumber = applyStepNumber,
                     completed = isApplied,
                     active = canApply && !isApplied,
                 )
@@ -724,7 +778,7 @@ private fun S11CalContent(
                 StatusBadge(text = badgeText, tone = badgeTone)
             }
             Text(
-                text = helperText,
+                text = applyHelperText,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (canApply && !isApplied) colors.tertiaryAccent else colors.textMuted,
             )
@@ -733,7 +787,7 @@ private fun S11CalContent(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Button(
-                    onClick = onApplyS11Cal,
+                    onClick = onApplyCal,
                     enabled = canApply && !isApplied && !state.isScanning,
                     shape = VnaButtonShape,
                     modifier = Modifier
@@ -759,8 +813,8 @@ private fun S11CalContent(
                     }
                 }
                 Button(
-                    onClick = onClearS11Cal,
-                    enabled = hasAnySol && !state.isScanning,
+                    onClick = onClearAll,
+                    enabled = hasAnyCaptured && !state.isScanning,
                     shape = VnaButtonShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.errorRed,
@@ -813,270 +867,38 @@ private fun S11CalContent(
     }
 }
 
-@Composable
-private fun S21CalContent(
-    state: VnaUiState,
-    isLandscape: Boolean,
-    onSetScopeMode: (CalScopeMode) -> Unit,
-    onToggleBlock: (String) -> Unit,
-    onOpenConfig: () -> Unit,
-    onApplyPreset: (String, String, String) -> Unit,
-    onMatchS21Tab: () -> Unit,
-    onCaptureS21Standard: (String) -> Unit,
-    onStopSweep: () -> Unit,
-    onApplyS21Cal: () -> Unit,
-    onClearSelectedBlocks: () -> Unit,
-    onClearS21Cal: () -> Unit,
-    modifier: Modifier = Modifier,
+private data class DspFactorsValidation(
+    val tempCorr: Double?,
+    val ifPhase: Double?,
+    val gainCorr: Double?,
+    val phaseCorr: Double?,
+    val freqCorr: Double?,
+    val error: String?,
 ) {
-    val colors = VnaTheme.colors
-    val isBlocks = state.rawCal.s21Mode == CalScopeMode.BLOCKS
-    val selectedDefs = CalibrationBlocks.orderedSelected(state.calS21SelectedBlockIds)
-    val selectedCount = selectedDefs.size
-    val totalBlocks = CalibrationBlocks.ALL.size
-    val completeBlockIds = state.rawCal.completeS21BlockIds()
-    val hasSelectedData = selectedDefs.any { state.rawCal.s21Blocks[it.id]?.hasAny() == true }
-    val showClearSelected = isBlocks && hasSelectedData && selectedCount in 1 until totalBlocks
+    val isValid: Boolean get() = error == null
+}
 
-    val topenSelDone = selectedDefs.count { state.rawCal.s21Blocks[it.id]?.topen != null }
-    val loopSelDone = selectedDefs.count { state.rawCal.s21Blocks[it.id]?.loop != null }
-
-    val topenDone = if (isBlocks) selectedCount > 0 && topenSelDone == selectedCount else state.rawCal.s21Custom.topen != null
-    val loopDone = if (isBlocks) selectedCount > 0 && loopSelDone == selectedCount else state.rawCal.s21Custom.loop != null
-
-    val canApply = state.rawCal.canApplyS21()
-    val hasAnyS21 = state.rawCal.hasAnyS21() || state.s21Cal != null
-    val isApplied = state.s21Cal != null && !state.s21CalPendingApply
-    val customDoneCount = listOf(topenDone, loopDone).count { it }
-    val captureBtnSuffix = if (isBlocks && selectedCount > 1) " ($selectedCount)" else ""
-    val canCapture = !state.isScanning && (!isBlocks || selectedCount > 0)
-
-    fun blockStdSummary(count: Int, latestBlock: RawScanBlock?, guideText: String): String = when {
-        count == 0 -> "$guideText · 0/$selectedCount selected"
-        latestBlock != null -> "$count/$selectedCount selected · ${latestBlock.numSamples} pts @ ${RfFormatters.formatFixed(latestBlock.tempC, 1)}°C"
-        else -> "$count/$selectedCount selected"
+private fun validateDspFactors(
+    tempCorrText: String,
+    ifPhaseText: String,
+    gainCorrText: String,
+    phaseCorrText: String,
+    freqCorrText: String,
+): DspFactorsValidation {
+    val tempCorr = RfFormatters.parseDecimalOrNull(tempCorrText)
+    val ifPhase = RfFormatters.parseDecimalOrNull(ifPhaseText)
+    val gainCorr = RfFormatters.parseDecimalOrNull(gainCorrText)
+    val phaseCorr = RfFormatters.parseDecimalOrNull(phaseCorrText)
+    val freqCorr = RfFormatters.parseDecimalOrNull(freqCorrText)
+    val error = when {
+        tempCorr == null -> "Temp Corr must be a finite number."
+        ifPhase == null -> "IF Phase must be a finite number."
+        gainCorr == null || gainCorr !in 0.1..10.0 -> "I/Q Gain must be in 0.1..10.0."
+        phaseCorr == null || phaseCorr !in -90.0..90.0 -> "I/Q Phase must be in -90..90°."
+        freqCorr == null || freqCorr !in 0.98..1.02 -> "Freq Corr must be in 0.98..1.02."
+        else -> null
     }
-
-    val scopeCard: @Composable (Modifier) -> Unit = { mod ->
-        VnaSectionCard(modifier = mod) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CalStepBadge(stepNumber = 1, completed = !isBlocks || selectedCount > 0, active = false)
-                Text(
-                    text = "Thru-Isolation Scope (TX–RX)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            CalScopeModeToggle(mode = state.rawCal.s21Mode, onSelectMode = onSetScopeMode)
-            if (isBlocks) {
-                CalBlockGrid(
-                    selectedIds = state.calS21SelectedBlockIds,
-                    isLandscape = isLandscape,
-                    isS11 = false,
-                    s11Blocks = emptyMap(),
-                    s21Blocks = state.rawCal.s21Blocks,
-                    onToggleBlock = onToggleBlock,
-                )
-                RangeConfigPill(
-                    text = "$selectedCount/$totalBlocks selected · ${state.calS21Steps} pts/blk · ×${state.calS21Overscans} avg",
-                    onClick = onOpenConfig,
-                )
-            } else {
-                CalBandPresetRow(
-                    onSelectBand = { preset -> onApplyPreset(preset.startMhz, preset.stopMhz, preset.calSteps) },
-                    matchLabel = "Match S21",
-                    onMatch = onMatchS21Tab,
-                )
-                RangeConfigPill(
-                    text = "${state.calS21StartMhz}–${state.calS21StopMhz} MHz · ${state.calS21Steps} pts · ×${state.calS21Overscans} avg",
-                    onClick = onOpenConfig,
-                )
-            }
-        }
-    }
-
-    val captureCard: @Composable (Modifier) -> Unit = { mod ->
-        val latestTopen = selectedDefs.mapNotNull { state.rawCal.s21Blocks[it.id]?.topen }.lastOrNull()
-        val latestLoop = selectedDefs.mapNotNull { state.rawCal.s21Blocks[it.id]?.loop }.lastOrNull()
-        VnaSectionCard(title = "Capture S21 Standards", modifier = mod) {
-            if (state.isScanning && state.calActiveStandardLabel != null) {
-                CalBatchProgressRow(
-                    label = state.calActiveStandardLabel,
-                    progressPct = state.sweepProgressPct,
-                    onStop = onStopSweep,
-                )
-                HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
-            }
-            LinearCalStepRow(
-                stepNumber = 2,
-                title = "Open (Isolation)",
-                guideText = "Leave TX & RX open / 50Ω",
-                block = if (isBlocks) null else state.rawCal.s21Custom.topen,
-                customStatusText = if (isBlocks) blockStdSummary(topenSelDone, latestTopen, "Leave TX & RX open / 50Ω") else null,
-                completedOverride = if (isBlocks) topenDone else null,
-                actionLabel = if (topenDone) "Recapture$captureBtnSuffix" else "Capture$captureBtnSuffix",
-                isNextStep = !topenDone,
-                enabled = canCapture,
-                onClick = { onCaptureS21Standard("topen") },
-            )
-            HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
-            LinearCalStepRow(
-                stepNumber = 3,
-                title = "Loop (Thru)",
-                guideText = "Connect coax jumper TX–RX",
-                block = if (isBlocks) null else state.rawCal.s21Custom.loop,
-                customStatusText = if (isBlocks) blockStdSummary(loopSelDone, latestLoop, "Connect coax jumper TX–RX") else null,
-                completedOverride = if (isBlocks) loopDone else null,
-                actionLabel = if (loopDone) "Recapture$captureBtnSuffix" else "Capture$captureBtnSuffix",
-                isNextStep = topenDone && !loopDone,
-                enabled = canCapture,
-                onClick = { onCaptureS21Standard("loop") },
-            )
-        }
-    }
-
-    val applyCard: @Composable (Modifier) -> Unit = { mod ->
-        val badgeText = when {
-            isApplied -> "Active"
-            canApply -> "Ready"
-            isBlocks -> "${completeBlockIds.size}/$totalBlocks"
-            else -> "$customDoneCount/2"
-        }
-        val badgeTone = when {
-            isApplied -> BadgeTone.OK
-            canApply -> BadgeTone.WARN
-            else -> BadgeTone.OFF
-        }
-        val helperText = when {
-            !canApply && isBlocks -> "Capture Open (Iso) & Loop (Thru) for at least 1 block first."
-            !canApply -> "Capture Open (Iso) & Loop (Thru) first to enable Apply."
-            isApplied && isBlocks -> {
-                val cov = CalibrationBlocks.formatCoverageSummary(
-                    state.s21Cal.calibratedBlockIds(),
-                    state.s21Cal.startHz,
-                    state.s21Cal.stopHz,
-                )
-                "Active: $cov (${state.s21Cal.numSamples} pts). Sweeps outside full coverage run uncalibrated."
-            }
-            isApplied -> "S21 Thru-Isolation calibration active (${state.s21Cal.numSamples} pts)."
-            isBlocks -> "${completeBlockIds.size}/$totalBlocks complete block(s) ready. Tap Apply Calibration."
-            else -> "Both S21 standards captured. Tap Apply Calibration to activate."
-        }
-        val applyLabel = when {
-            isBlocks && completeBlockIds.isNotEmpty() -> "Apply (${completeBlockIds.size}/$totalBlocks)"
-            else -> "Apply Calibration"
-        }
-        VnaSectionCard(modifier = mod) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CalStepBadge(
-                    stepNumber = 4,
-                    completed = isApplied,
-                    active = canApply && !isApplied,
-                )
-                Text(
-                    text = "Apply Calibration",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                StatusBadge(text = badgeText, tone = badgeTone)
-            }
-            Text(
-                text = helperText,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (canApply && !isApplied) colors.tertiaryAccent else colors.textMuted,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Button(
-                    onClick = onApplyS21Cal,
-                    enabled = canApply && !isApplied && !state.isScanning,
-                    shape = VnaButtonShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = applyLabel,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                    )
-                }
-                if (showClearSelected) {
-                    OutlinedButton(
-                        onClick = onClearSelectedBlocks,
-                        enabled = !state.isScanning,
-                        shape = VnaButtonShape,
-                        modifier = Modifier.height(36.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text("Clear Sel", fontSize = 12.sp, maxLines = 1)
-                    }
-                }
-                Button(
-                    onClick = onClearS21Cal,
-                    enabled = hasAnyS21 && !state.isScanning,
-                    shape = VnaButtonShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.errorRed,
-                        contentColor = colors.onErrorRed,
-                    ),
-                    modifier = Modifier.height(36.dp),
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                ) {
-                    Text(if (showClearSelected) "Clear All" else "Clear", fontSize = 12.sp, maxLines = 1)
-                }
-            }
-        }
-    }
-
-    if (isLandscape) {
-        Row(
-            modifier = modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(0.48f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                scopeCard(Modifier)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(0.52f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                captureCard(Modifier)
-                applyCard(Modifier)
-            }
-        }
-    } else {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            scopeCard(Modifier)
-            captureCard(Modifier)
-            applyCard(Modifier)
-        }
-    }
+    return DspFactorsValidation(tempCorr, ifPhase, gainCorr, phaseCorr, freqCorr, error)
 }
 
 @Composable
@@ -1091,30 +913,34 @@ private fun DspIqContent(
 ) {
     val colors = VnaTheme.colors
     val cfg = state.dspConfig
-    var tempCorrText by remember(cfg.tempCorrection) { mutableStateOf(cfg.tempCorrection.toString()) }
-    var ifPhaseText by remember(cfg.ifPhaseCorrectionDegPerC) { mutableStateOf(cfg.ifPhaseCorrectionDegPerC.toString()) }
-    var gainCorrText by remember(cfg.gainCorrection) { mutableStateOf(cfg.gainCorrection.toString()) }
-    var phaseCorrText by remember(cfg.phaseCorrectionDeg) { mutableStateOf(cfg.phaseCorrectionDeg.toString()) }
-    var freqCorrText by remember(cfg.freqCorrection) { mutableStateOf(cfg.freqCorrection.toString()) }
+    var showResetDspConfirm by remember { mutableStateOf(false) }
+
+    var tempCorrText by rememberSaveable(cfg.tempCorrection) { mutableStateOf(cfg.tempCorrection.toString()) }
+    var ifPhaseText by rememberSaveable(cfg.ifPhaseCorrectionDegPerC) { mutableStateOf(cfg.ifPhaseCorrectionDegPerC.toString()) }
+    var gainCorrText by rememberSaveable(cfg.gainCorrection) { mutableStateOf(cfg.gainCorrection.toString()) }
+    var phaseCorrText by rememberSaveable(cfg.phaseCorrectionDeg) { mutableStateOf(cfg.phaseCorrectionDeg.toString()) }
+    var freqCorrText by rememberSaveable(cfg.freqCorrection) { mutableStateOf(cfg.freqCorrection.toString()) }
+
+    val validation = validateDspFactors(tempCorrText, ifPhaseText, gainCorrText, phaseCorrText, freqCorrText)
+    val factorsDirty = tempCorrText != cfg.tempCorrection.toString() ||
+        ifPhaseText != cfg.ifPhaseCorrectionDegPerC.toString() ||
+        gainCorrText != cfg.gainCorrection.toString() ||
+        phaseCorrText != cfg.phaseCorrectionDeg.toString() ||
+        freqCorrText != cfg.freqCorrection.toString()
 
     val iqSol = state.rawCal.findIqAutoCalStandards()
     val hasSolRaw = iqSol != null && iqSol.isComplete()
     val solCovers100to200 = iqSol != null &&
         iqSol.coversRange(CalibrationBlocks.IQ_AUTOCAL_START_HZ, CalibrationBlocks.IQ_AUTOCAL_STOP_HZ)
+    val canRunAutoCal = !state.isScanning &&
+        state.continuousMode == null &&
+        !state.isMultiBandRunning &&
+        !state.isAutoCalRunning &&
+        hasSolRaw
 
     val optionsCard: @Composable (Modifier) -> Unit = { mod ->
         VnaSectionCard(
             title = "DSP & Drift Options",
-            headerTrailing = {
-                OutlinedButton(
-                    onClick = onResetDspDefaults,
-                    shape = VnaButtonShape,
-                    modifier = Modifier.height(30.dp),
-                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
-                ) {
-                    Text("Defaults", fontSize = 12.sp, maxLines = 1)
-                }
-            },
             modifier = mod,
         ) {
             CompactCheckboxRow(
@@ -1194,9 +1020,7 @@ private fun DspIqContent(
                 title = "Warm up miniVNA Tiny",
                 detail = warmUpDetail,
                 completed = state.thermalStatus.state == ThermalState.STABLE,
-                active = state.thermalStatus.state == ThermalState.COLD ||
-                    state.thermalStatus.state == ThermalState.WARMING ||
-                    state.thermalStatus.state == ThermalState.READY,
+                active = state.thermalStatus.tempC != null && state.thermalStatus.state != ThermalState.STABLE,
                 detailColor = warmUpColor,
             )
             HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.5f))
@@ -1230,7 +1054,7 @@ private fun DspIqContent(
             ) {
                 Button(
                     onClick = onRunIqAutoCal,
-                    enabled = !state.isScanning && !state.isAutoCalRunning && hasSolRaw,
+                    enabled = canRunAutoCal,
                     shape = VnaButtonShape,
                     modifier = Modifier
                         .weight(1f)
@@ -1244,7 +1068,7 @@ private fun DspIqContent(
                     )
                 }
                 OutlinedButton(
-                    onClick = onResetDspDefaults,
+                    onClick = { showResetDspConfirm = true },
                     shape = VnaButtonShape,
                     modifier = Modifier.height(36.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -1283,19 +1107,13 @@ private fun DspIqContent(
                 CompactNumericField(
                     label = "Temp Corr",
                     value = tempCorrText,
-                    onValueChange = { txt ->
-                        tempCorrText = txt
-                        txt.toDoubleOrNull()?.let { v -> onUpdateDspConfig { it.copy(tempCorrection = v) } }
-                    },
+                    onValueChange = { tempCorrText = it },
                     modifier = Modifier.weight(1f),
                 )
                 CompactNumericField(
                     label = "IF Phase (°/°C)",
                     value = ifPhaseText,
-                    onValueChange = { txt ->
-                        ifPhaseText = txt
-                        txt.toDoubleOrNull()?.let { v -> onUpdateDspConfig { it.copy(ifPhaseCorrectionDegPerC = v) } }
-                    },
+                    onValueChange = { ifPhaseText = it },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1306,30 +1124,54 @@ private fun DspIqContent(
                 CompactNumericField(
                     label = "I/Q Gain",
                     value = gainCorrText,
-                    onValueChange = { txt ->
-                        gainCorrText = txt
-                        txt.toDoubleOrNull()?.let { v -> onUpdateDspConfig { it.copy(gainCorrection = v) } }
-                    },
+                    onValueChange = { gainCorrText = it },
                     modifier = Modifier.weight(1f),
                 )
                 CompactNumericField(
                     label = "I/Q Phase (°)",
                     value = phaseCorrText,
-                    onValueChange = { txt ->
-                        phaseCorrText = txt
-                        txt.toDoubleOrNull()?.let { v -> onUpdateDspConfig { it.copy(phaseCorrectionDeg = v) } }
-                    },
+                    onValueChange = { phaseCorrText = it },
                     modifier = Modifier.weight(1f),
                 )
                 CompactNumericField(
                     label = "Freq Corr",
                     value = freqCorrText,
-                    onValueChange = { txt ->
-                        freqCorrText = txt
-                        txt.toDoubleOrNull()?.let { v -> onUpdateDspConfig { it.copy(freqCorrection = v) } }
-                    },
+                    onValueChange = { freqCorrText = it },
                     modifier = Modifier.weight(1f),
                 )
+            }
+            if (validation.error != null) {
+                Text(
+                    text = validation.error,
+                    fontSize = 11.5.sp,
+                    color = colors.errorRed,
+                )
+            }
+            Button(
+                onClick = {
+                    val t = validation.tempCorr ?: return@Button
+                    val ip = validation.ifPhase ?: return@Button
+                    val g = validation.gainCorr ?: return@Button
+                    val p = validation.phaseCorr ?: return@Button
+                    val f = validation.freqCorr ?: return@Button
+                    onUpdateDspConfig {
+                        it.copy(
+                            tempCorrection = t,
+                            ifPhaseCorrectionDegPerC = ip,
+                            gainCorrection = g,
+                            phaseCorrectionDeg = p,
+                            freqCorrection = f,
+                        )
+                    }
+                },
+                enabled = factorsDirty && validation.isValid,
+                shape = VnaButtonShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            ) {
+                Text(if (factorsDirty) "Apply Factors" else "Applied", fontSize = 12.5.sp, maxLines = 1)
             }
         }
     }
@@ -1371,6 +1213,20 @@ private fun DspIqContent(
             paramsCard(Modifier)
         }
     }
+
+    if (showResetDspConfirm) {
+        VnaConfirmDialog(
+            title = "Reset DSP Defaults?",
+            message = "Reset filter, drift compensation, and I/Q correction factors back to defaults?",
+            confirmLabel = "Reset",
+            isDestructiveConfirm = true,
+            onConfirm = {
+                showResetDspConfirm = false
+                onResetDspDefaults()
+            },
+            onDismiss = { showResetDspConfirm = false },
+        )
+    }
 }
 
 internal data class ZizlApplyState(
@@ -1379,6 +1235,7 @@ internal data class ZizlApplyState(
     val isDirty: Boolean,
     val canApply: Boolean,
     val canDisable: Boolean,
+    val validationError: String? = null,
 )
 
 internal fun computeZizlApplyState(
@@ -1391,8 +1248,22 @@ internal fun computeZizlApplyState(
     draftK1: String,
     draftK2: String,
 ): ZizlApplyState {
-    val parsedLenM = draftLenM.toDoubleOrNull() ?: 0.0
-    val hasValidLen = kotlin.math.abs(parsedLenM) >= 1e-12
+    val parsedLen = RfFormatters.parseDecimalOrNull(draftLenM)
+    val parsedZ0 = RfFormatters.parseDecimalOrNull(draftZ0)
+    val parsedVf = RfFormatters.parseDecimalOrNull(draftVf)
+    val parsedK0 = RfFormatters.parseDecimalOrNull(draftK0)
+    val parsedK1 = RfFormatters.parseDecimalOrNull(draftK1)
+    val parsedK2 = RfFormatters.parseDecimalOrNull(draftK2)
+
+    val validationError = when {
+        parsedLen == null || parsedLen < 0.0 -> "Length must be ≥ 0 m."
+        parsedZ0 == null || parsedZ0 <= 0.0 -> "Z0 must be > 0 Ω."
+        parsedVf == null || parsedVf !in 0.01..1.0 -> "Velocity factor must be in 0.01..1.0."
+        parsedK0 == null || parsedK1 == null || parsedK2 == null -> "Loss coefficients (k0/k1/k2) must be finite numbers."
+        else -> null
+    }
+    val safeLenM = parsedLen?.takeIf { it >= 0.0 } ?: 0.0
+    val hasValidLen = validationError == null && safeLenM >= 1e-12
     val isDirty = draftPresetId != state.zizlPresetId ||
         draftLenM != state.zizlLenM ||
         draftZ0 != state.zizlZ0Hf ||
@@ -1401,19 +1272,38 @@ internal fun computeZizlApplyState(
         draftK1 != state.zizlK1 ||
         draftK2 != state.zizlK2
     return ZizlApplyState(
-        parsedLenM = parsedLenM,
+        parsedLenM = safeLenM,
         hasValidLen = hasValidLen,
         isDirty = isDirty,
         canApply = hasValidLen && (!state.isZizlActive || isDirty),
         canDisable = state.zizlEnabled,
+        validationError = validationError,
     )
 }
+
+private fun formatZizlPreviewDisplay(state: VnaUiState): String {
+    val s11Line = if (state.zizlS11M1Measured != null && state.zizlS11M1Deembedded != null) {
+        "S11 M1: ${formatComplexOhms(state.zizlS11M1Measured)} → ${formatComplexOhms(state.zizlS11M1Deembedded)}"
+    } else {
+        null
+    }
+    val rlcLine = if (state.zizlM1Measured != null && state.zizlM1Deembedded != null) {
+        "RLC M1: ${formatComplexOhms(state.zizlM1Measured)} → ${formatComplexOhms(state.zizlM1Deembedded)}"
+    } else {
+        null
+    }
+    return listOfNotNull(s11Line, rlcLine).ifEmpty {
+        listOf("Run an S11 or RLC sweep to preview impedance shift.")
+    }.joinToString("\n")
+}
+
+private fun formatComplexOhms(z: Complex): String =
+    "${RfFormatters.formatFixed(z.re, 2)}${RfFormatters.formatSigned(z.im, 2)}j Ω"
 
 @Composable
 private fun ZizlCalContent(
     state: VnaUiState,
     isLandscape: Boolean,
-    zizlPreviewText: String,
     onUpdateZizl: (
         enabled: Boolean?,
         presetId: String?,
@@ -1501,6 +1391,14 @@ private fun ZizlCalContent(
         draftK1 = draftK1,
         draftK2 = draftK2,
     )
+    val zizlPreviewText = remember(
+        state.zizlS11M1Measured,
+        state.zizlS11M1Deembedded,
+        state.zizlM1Measured,
+        state.zizlM1Deembedded,
+    ) {
+        formatZizlPreviewDisplay(state)
+    }
 
     val presetOptions = TransmissionLineZizl.COAX_TL_PRESETS.map { it.name to it.id } +
         listOf("Custom" to "custom")
@@ -1531,7 +1429,7 @@ private fun ZizlCalContent(
             modifier = mod,
         ) {
             Text(
-                text = "Configure your feedline below, then tap Apply. Applies to S11 and RLC reflection sweeps (Cable & S21 unaffected).",
+                text = "Configure your feedline below, then tap Apply. Applies to S11, Antenna Check, Multi-Band, and RLC sweeps (Cable & S21 unaffected).",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted,
             )
@@ -1626,6 +1524,13 @@ private fun ZizlCalContent(
                     color = colors.textMuted,
                 )
             }
+            if (applyState.validationError != null) {
+                Text(
+                    text = applyState.validationError,
+                    fontSize = 11.5.sp,
+                    color = colors.errorRed,
+                )
+            }
             Text(
                 text = "Feedline: ${RfFormatters.formatFixed(applyState.parsedLenM, 2)} m · Z0 $draftZ0 Ω · VF $draftVf",
                 style = MaterialTheme.typography.labelSmall,
@@ -1636,9 +1541,10 @@ private fun ZizlCalContent(
 
     val lossCard: @Composable (Modifier) -> Unit = { mod ->
         val helperText = when {
+            applyState.validationError != null -> applyState.validationError
             !applyState.hasValidLen -> "Enter a feedline length (> 0 m), then tap Apply De-embedding."
-            state.isZizlActive && applyState.isDirty -> "Parameters changed. Tap Apply Changes to update S11 & RLC."
-            state.isZizlActive -> "De-embedding active (−${state.zizlLenM} m) on S11 & RLC sweeps."
+            state.isZizlActive && applyState.isDirty -> "Parameters changed. Tap Apply Changes to update S11, Antenna Check, Multi-Band, and RLC."
+            state.isZizlActive -> "De-embedding active (−${state.zizlLenM} m) on S11, Antenna Check, Multi-Band, and RLC sweeps (Cable & S21 unaffected)."
             else -> "Ready (−${RfFormatters.formatFixed(applyState.parsedLenM, 2)} m). Tap Apply De-embedding to activate."
         }
         val applyLabel = when {
@@ -1667,7 +1573,11 @@ private fun ZizlCalContent(
             Text(
                 text = helperText,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (applyState.canApply) colors.tertiaryAccent else colors.textMuted,
+                color = when {
+                    applyState.validationError != null -> colors.errorRed
+                    applyState.canApply -> colors.tertiaryAccent
+                    else -> colors.textMuted
+                },
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1805,7 +1715,7 @@ private fun GuidedInfoStepRow(
 
 @Composable
 private fun CalBandPresetRow(
-    onSelectBand: (com.minivna.tiny.viewmodel.BandPreset) -> Unit,
+    onSelectBand: (BandPreset) -> Unit,
     matchLabel: String,
     onMatch: () -> Unit,
 ) {
@@ -2282,14 +2192,12 @@ private fun PreviewCalibrationShell(
     state: VnaUiState,
     isLandscape: Boolean,
     initialSubTab: CalSubTab = CalSubTab.S11_SOL,
-    zizlPreviewText: String = "Run an S11 or RLC sweep to preview impedance shift.",
 ) {
     VnaTheme(darkTheme = true) {
         Surface(color = VnaTheme.colors.background) {
             CalibrationScreen(
                 state = state,
                 isLandscape = isLandscape,
-                zizlPreviewText = zizlPreviewText,
                 onSetS11ScopeMode = {},
                 onToggleS11Block = {},
                 onClearS11SelectedBlocks = {},
@@ -2361,12 +2269,10 @@ private fun CalibrationDspIqPreview() {
     val vhfBlock = previewRawCalBlock(100_000_000L, 300_000_000L)
     PreviewCalibrationShell(
         state = VnaUiState(
-            tempC = 47.0,
             thermalStatus = ThermalStatus(
                 tempC = 47.0,
                 state = ThermalState.STABLE,
                 rateCPerMin = 0.08,
-                isConverged = true,
             ),
             rawCal = RawCalSet(
                 s11Blocks = mapOf(
@@ -2405,9 +2311,12 @@ private fun CalibrationZizlPreview() {
             zizlEnabled = true,
             zizlPresetId = "rg58",
             zizlLenM = "3.8",
+            zizlS11M1Measured = Complex(68.40, -22.10),
+            zizlS11M1Deembedded = Complex(51.20, 1.40),
+            zizlM1Measured = Complex(12.30, 88.50),
+            zizlM1Deembedded = Complex(4.10, 46.20),
         ),
         isLandscape = false,
         initialSubTab = CalSubTab.ZIZL,
-        zizlPreviewText = "S11 M1: 68.40-22.10j Ω → 51.20+1.40j Ω\nRLC M1: 12.30+88.50j Ω → 4.10+46.20j Ω",
     )
 }

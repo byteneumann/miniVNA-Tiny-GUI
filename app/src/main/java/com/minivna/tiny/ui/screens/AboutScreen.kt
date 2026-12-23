@@ -3,13 +3,11 @@ package com.minivna.tiny.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,14 +27,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,21 +44,26 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.net.toUri
+import com.minivna.tiny.ui.components.VnaAppIcon
+import com.minivna.tiny.ui.components.VnaConfigDialog
 import com.minivna.tiny.ui.components.VnaSectionCard
 import com.minivna.tiny.ui.theme.VnaTheme
-import io.github.byteneumann.minivnatinygui.R
-
-// Set to an email address (e.g. "name@example.com") to display a Contact row in the Project card.
-private val CONTACT_EMAIL: String? = null
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val AUTHOR_NAME = "Christian Neumann"
 private const val GITHUB_PROFILE_DISPLAY = "github.com/byteneumann"
 private const val GITHUB_PROFILE_URL = "https://github.com/byteneumann"
 private const val GITHUB_REPO_DISPLAY = "github.com/byteneumann/miniVNA-Tiny-GUI"
 private const val GITHUB_REPO_URL = "https://github.com/byteneumann/miniVNA-Tiny-GUI"
-private const val APACHE_LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0"
 private const val USB_SERIAL_REPO_DISPLAY = "github.com/mik3y/usb-serial-for-android"
 private const val USB_SERIAL_REPO_URL = "https://github.com/mik3y/usb-serial-for-android"
+
+private data class LegalDocSpec(
+    val title: String,
+    val assetName: String,
+)
 
 data class AboutAppInfo(
     val versionName: String,
@@ -72,22 +76,24 @@ data class AboutAppInfo(
 @Composable
 fun AboutScreen(
     modifier: Modifier = Modifier,
+    isLandscape: Boolean = false,
     appInfo: AboutAppInfo? = null,
 ) {
     val context = LocalContext.current
     val resolvedInfo = appInfo ?: remember(context) { readAppInfo(context) }
+    var activeLegalDoc by remember { mutableStateOf<LegalDocSpec?>(null) }
+
     val openUrl: (String) -> Unit = { url ->
         runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
         }
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .padding(10.dp),
     ) {
-        val isLandscape = maxWidth > maxHeight
         if (isLandscape) {
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -102,7 +108,9 @@ fun AboutScreen(
                 ) {
                     AppIdentityCard(appInfo = resolvedInfo)
                     ProjectCard(onOpenUrl = openUrl)
-                    LicenseCard(onOpenUrl = openUrl)
+                    LicenseCard(
+                        onViewLicense = { activeLegalDoc = LegalDocSpec("Apache License, Version 2.0", "LICENSE") },
+                    )
                 }
                 Column(
                     modifier = Modifier
@@ -113,7 +121,12 @@ fun AboutScreen(
                 ) {
                     PrivacyCard()
                     DisclaimerCard()
-                    ThirdPartyCard(onOpenUrl = openUrl)
+                    ThirdPartyCard(
+                        onOpenUrl = openUrl,
+                        onViewNotices = {
+                            activeLegalDoc = LegalDocSpec("Third-Party Notices", "THIRD_PARTY_NOTICES.txt")
+                        },
+                    )
                 }
             }
         } else {
@@ -125,12 +138,68 @@ fun AboutScreen(
             ) {
                 AppIdentityCard(appInfo = resolvedInfo)
                 ProjectCard(onOpenUrl = openUrl)
-                LicenseCard(onOpenUrl = openUrl)
+                LicenseCard(
+                    onViewLicense = { activeLegalDoc = LegalDocSpec("Apache License, Version 2.0", "LICENSE") },
+                )
                 PrivacyCard()
                 DisclaimerCard()
-                ThirdPartyCard(onOpenUrl = openUrl)
+                ThirdPartyCard(
+                    onOpenUrl = openUrl,
+                    onViewNotices = {
+                        activeLegalDoc = LegalDocSpec("Third-Party Notices", "THIRD_PARTY_NOTICES.txt")
+                    },
+                )
                 Spacer(Modifier.weight(1f))
             }
+        }
+    }
+
+    activeLegalDoc?.let { spec ->
+        LegalAssetDialog(
+            title = spec.title,
+            assetName = spec.assetName,
+            onDismiss = { activeLegalDoc = null },
+        )
+    }
+}
+
+@Composable
+private fun LegalAssetDialog(
+    title: String,
+    assetName: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var text by remember(assetName) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(assetName) {
+        text = withContext(Dispatchers.IO) {
+            runCatching {
+                context.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }.getOrElse { "Could not load $assetName." }
+        }
+    }
+
+    VnaConfigDialog(
+        title = title,
+        onDismiss = onDismiss,
+        confirmLabel = "Close",
+        onConfirm = onDismiss,
+        dismissLabel = "",
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = text ?: "Loading…",
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp,
+                fontFamily = FontFamily.Monospace,
+                softWrap = false,
+                color = VnaTheme.colors.textPrimary,
+            )
         }
     }
 }
@@ -145,26 +214,11 @@ private fun AppIdentityCard(appInfo: AboutAppInfo) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(11.dp)),
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_launcher_background),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Image(
-                    painter = painterResource(R.mipmap.ic_launcher_foreground),
-                    contentDescription = "miniVNA Tiny GUI icon",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(scaleX = 1.45f, scaleY = 1.45f),
-                )
-            }
+            VnaAppIcon(
+                size = 48.dp,
+                cornerRadius = 11.dp,
+                contentDescription = "miniVNA Tiny GUI icon",
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -209,16 +263,8 @@ private fun ProjectCard(onOpenUrl: (String) -> Unit) {
             displayText = GITHUB_REPO_DISPLAY,
             onClick = { onOpenUrl(GITHUB_REPO_URL) },
         )
-        if (!CONTACT_EMAIL.isNullOrBlank()) {
-            HorizontalDivider(color = colors.surfaceBorder)
-            AboutLinkRow(
-                label = "Contact",
-                displayText = CONTACT_EMAIL,
-                onClick = { onOpenUrl("mailto:$CONTACT_EMAIL") },
-            )
-        }
         HorizontalDivider(color = colors.surfaceBorder)
-        AboutKeyValueRow(label = "Development", value = "Created with Gemini 4 Neon")
+        AboutKeyValueRow(label = "Development", value = "Built with Gemini")
     }
 }
 
@@ -228,7 +274,7 @@ private fun PrivacyCard() {
 
     VnaSectionCard(title = "Privacy") {
         Text(
-            text = "This application operates completely offline. It collects no analytics or telemetry, requires no account, and declares no network permissions. USB access is used solely to communicate with a connected miniVNA Tiny, and files are written only when you save or export data.",
+            text = "This app operates completely offline. It collects no analytics or telemetry, requires no account, and declares no network permissions. Cloud backup and device transfer are disabled. USB access is used solely to communicate with a connected miniVNA Tiny. Settings and the active calibration profile are stored locally on your device, and export files are written only when you save or export data (defaulting to app-private storage on Android 7–9 unless you select a custom folder).",
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
             color = colors.textPrimary,
@@ -237,40 +283,25 @@ private fun PrivacyCard() {
 }
 
 @Composable
-private fun LicenseCard(onOpenUrl: (String) -> Unit) {
+private fun LicenseCard(
+    onViewLicense: () -> Unit,
+) {
     val colors = VnaTheme.colors
 
     VnaSectionCard(title = "License") {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .clickable { onOpenUrl(APACHE_LICENSE_URL) }
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Apache License, Version 2.0",
-                fontSize = 13.sp,
-                color = colors.primaryAccent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                contentDescription = "Open License",
-                tint = colors.primaryAccent,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+        Text(
+            text = "Licensed under the Apache License, Version 2.0.",
+            fontSize = 12.5.sp,
+            color = colors.textPrimary,
+        )
         Text(
             text = "Copyright 2026 Christian Neumann (@byteneumann).",
             fontSize = 12.sp,
             lineHeight = 17.sp,
             color = colors.textMuted,
         )
+        HorizontalDivider(color = colors.surfaceBorder)
+        AboutActionRow(label = "View Apache 2.0 License", onClick = onViewLicense)
     }
 }
 
@@ -295,7 +326,10 @@ private fun DisclaimerCard() {
 }
 
 @Composable
-private fun ThirdPartyCard(onOpenUrl: (String) -> Unit) {
+private fun ThirdPartyCard(
+    onOpenUrl: (String) -> Unit,
+    onViewNotices: () -> Unit,
+) {
     val colors = VnaTheme.colors
 
     VnaSectionCard(title = "Third-Party Libraries") {
@@ -320,7 +354,7 @@ private fun ThirdPartyCard(onOpenUrl: (String) -> Unit) {
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                    contentDescription = "Open link",
+                    contentDescription = null,
                     tint = colors.primaryAccent,
                     modifier = Modifier.size(16.dp),
                 )
@@ -333,6 +367,38 @@ private fun ThirdPartyCard(onOpenUrl: (String) -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        HorizontalDivider(color = colors.surfaceBorder)
+        AboutKeyValueRow(label = "AndroidX / Compose / Material 3", value = "Apache 2.0")
+        AboutKeyValueRow(label = "Kotlin / Coroutines", value = "Apache 2.0")
+        HorizontalDivider(color = colors.surfaceBorder)
+        AboutActionRow(label = "View Third-Party Notices", onClick = onViewNotices)
+    }
+}
+
+@Composable
+private fun AboutActionRow(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = VnaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.primaryAccent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -406,7 +472,7 @@ private fun AboutLinkRow(
             )
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                contentDescription = "Open $label",
+                contentDescription = null,
                 tint = colors.primaryAccent,
                 modifier = Modifier.size(15.dp),
             )
@@ -466,7 +532,7 @@ private fun AboutScreenDarkPreview() {
 private fun AboutScreenLandscapePreview() {
     VnaTheme(darkTheme = true) {
         Surface(color = VnaTheme.colors.background) {
-            AboutScreen(appInfo = PREVIEW_APP_INFO)
+            AboutScreen(isLandscape = true, appInfo = PREVIEW_APP_INFO)
         }
     }
 }

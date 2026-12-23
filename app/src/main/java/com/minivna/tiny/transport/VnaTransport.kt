@@ -10,7 +10,6 @@ enum class WireLogDir {
 }
 
 data class WireLogEntry(
-    val timestampMs: Long,
     val dir: WireLogDir,
     val bytes: Int,
     val text: String,

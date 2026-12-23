@@ -47,7 +47,10 @@ class SimulatedVnaTransport : VnaTransport {
     private val _logFlow = MutableSharedFlow<WireLogEntry>(extraBufferCapacity = 256)
     override val logFlow: SharedFlow<WireLogEntry> = _logFlow.asSharedFlow()
 
-    private val rxQueue = ArrayDeque<Byte>()
+    private val ioLock = Any()
+    private val rxQueue = ArrayDeque<ByteArray>()
+    private var rxHeadOffset = 0
+    private var rxTotalBytes = 0
     private val txBuffer = StringBuilder()
 
     @Volatile
@@ -72,7 +75,6 @@ class SimulatedVnaTransport : VnaTransport {
     private fun emitLog(dir: WireLogDir, bytes: Int, text: String, hex: String = "") {
         _logFlow.tryEmit(
             WireLogEntry(
-                timestampMs = System.currentTimeMillis(),
                 dir = dir,
                 bytes = bytes,
                 text = text,
@@ -81,10 +83,16 @@ class SimulatedVnaTransport : VnaTransport {
         )
     }
 
+    private fun clearBuffersLocked() {
+        rxQueue.clear()
+        rxHeadOffset = 0
+        rxTotalBytes = 0
+        txBuffer.clear()
+    }
+
     override suspend fun connect() {
         isConnected = true
-        rxQueue.clear()
-        txBuffer.clear()
+        synchronized(ioLock) { clearBuffersLocked() }
         emitLog(
             dir = WireLogDir.SYS,
             bytes = 0,
@@ -94,14 +102,18 @@ class SimulatedVnaTransport : VnaTransport {
 
     override suspend fun disconnect() {
         isConnected = false
-        rxQueue.clear()
-        txBuffer.clear()
+        synchronized(ioLock) { clearBuffersLocked() }
         emitLog(dir = WireLogDir.SYS, bytes = 0, text = "Disconnected Simulator")
     }
 
     override suspend fun flushRx(quietMs: Long) {
-        val dropped = rxQueue.size
-        rxQueue.clear()
+        val dropped = synchronized(ioLock) {
+            val d = rxTotalBytes
+            rxQueue.clear()
+            rxHeadOffset = 0
+            rxTotalBytes = 0
+            d
+        }
         if (dropped > 0) {
             emitLog(
                 dir = WireLogDir.SYS,
@@ -131,19 +143,21 @@ class SimulatedVnaTransport : VnaTransport {
             text = TinyProtocol.toAsciiPreview(bytes),
             hex = TinyProtocol.toHexPreview(bytes),
         )
-        for (b in bytes) {
-            txBuffer.append((b.toInt() and 0xFF).toChar())
-        }
-        processCommands()
-    }
-
-    private fun pushRxBytes(bytes: ByteArray) {
-        for (b in bytes) {
-            rxQueue.addLast(b)
+        synchronized(ioLock) {
+            for (b in bytes) {
+                txBuffer.append((b.toInt() and 0xFF).toChar())
+            }
+            processCommandsLocked()
         }
     }
 
-    private fun processCommands() {
+    private fun pushRxBytesLocked(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        rxQueue.addLast(bytes)
+        rxTotalBytes += bytes.size
+    }
+
+    private fun processCommandsLocked() {
         while (true) {
             val bufStr = txBuffer.toString()
             val firstCr = bufStr.indexOf('\r')
@@ -153,19 +167,19 @@ class SimulatedVnaTransport : VnaTransport {
             when (cmd) {
                 "9" -> {
                     txBuffer.delete(0, firstCr + 1)
-                    pushRxBytes("SIMULATOR\r\n".toByteArray(Charsets.US_ASCII))
+                    pushRxBytesLocked("SIMULATOR\r\n".toByteArray(Charsets.US_ASCII))
                 }
 
                 "8" -> {
                     txBuffer.delete(0, firstCr + 1)
                     val raw = ((supplyV * 1024.0) / 6.0).roundToInt()
-                    pushRxBytes(byteArrayOf((raw and 0xFF).toByte(), ((raw ushr 8) and 0xFF).toByte()))
+                    pushRxBytesLocked(byteArrayOf((raw and 0xFF).toByte(), ((raw ushr 8) and 0xFF).toByte()))
                 }
 
                 "10" -> {
                     txBuffer.delete(0, firstCr + 1)
                     val raw = (tempC * 10.0).roundToInt()
-                    pushRxBytes(byteArrayOf((raw and 0xFF).toByte(), ((raw ushr 8) and 0xFF).toByte()))
+                    pushRxBytesLocked(byteArrayOf((raw and 0xFF).toByte(), ((raw ushr 8) and 0xFF).toByte()))
                 }
 
                 "7", "6", "21" -> {
@@ -179,14 +193,14 @@ class SimulatedVnaTransport : VnaTransport {
 
                     if (cmd == "21") {
                         generatorFreqHz = start10 * 10L
-                        pushRxBytes(
+                        pushRxBytesLocked(
                             generateScanBytes("7", start10 * 10.0, stop10 * 10.0, 1),
                         )
                     } else if (cmd == "7" && start10 == 0L && stop10 == 0L && numSamples == 1) {
                         generatorFreqHz = 0L
-                        pushRxBytes(generateScanBytes("7", 0.0, 0.0, 1))
+                        pushRxBytesLocked(generateScanBytes("7", 0.0, 0.0, 1))
                     } else {
-                        pushRxBytes(
+                        pushRxBytesLocked(
                             generateScanBytes(cmd, start10 * 10.0, stop10 * 10.0, numSamples),
                         )
                     }
@@ -222,14 +236,8 @@ class SimulatedVnaTransport : VnaTransport {
 
             VirtualDut.ANTENNA_HF_MULTIBAND -> {
                 // Parallel 4-branch fan dipole (40m / 20m / 15m / 10m); 10m trimmed high for parallel loading
-                val branches = arrayOf(
-                    doubleArrayOf(7_100_000.0, 52.0, 12.0),
-                    doubleArrayOf(14_200_000.0, 48.0, 12.0),
-                    doubleArrayOf(21_200_000.0, 55.0, 11.0),
-                    doubleArrayOf(28_900_000.0, 54.0, 10.0),
-                )
                 var yTotal = Complex.ZERO
-                for (b in branches) {
+                for (b in HF_MULTIBAND_BRANCHES) {
                     val f0 = b[0]
                     val r0 = b[1]
                     val q = b[2]
@@ -385,18 +393,36 @@ class SimulatedVnaTransport : VnaTransport {
         return out
     }
 
+    private fun readFromQueueLocked(numBytes: Int): ByteArray {
+        val out = ByteArray(numBytes)
+        var dst = 0
+        while (dst < numBytes) {
+            val head = rxQueue.first()
+            val avail = head.size - rxHeadOffset
+            val take = minOf(avail, numBytes - dst)
+            System.arraycopy(head, rxHeadOffset, out, dst, take)
+            dst += take
+            rxHeadOffset += take
+            rxTotalBytes -= take
+            if (rxHeadOffset >= head.size) {
+                rxQueue.removeFirst()
+                rxHeadOffset = 0
+            }
+        }
+        return out
+    }
+
     override suspend fun readExact(
         numBytes: Int,
         timeoutMs: Long,
         onProgress: ((received: Int, total: Int) -> Unit)?,
     ): ByteArray {
         check(isConnected) { "Simulator not connected" }
-        check(rxQueue.size >= numBytes) {
-            "Simulator RX underflow: expected $numBytes, got ${rxQueue.size}"
-        }
-        val out = ByteArray(numBytes)
-        for (idx in 0 until numBytes) {
-            out[idx] = rxQueue.removeFirst()
+        val out = synchronized(ioLock) {
+            check(rxTotalBytes >= numBytes) {
+                "Simulator RX underflow: expected $numBytes, got $rxTotalBytes"
+            }
+            readFromQueueLocked(numBytes)
         }
         onProgress?.invoke(numBytes, numBytes)
         emitLog(
@@ -410,11 +436,23 @@ class SimulatedVnaTransport : VnaTransport {
 
     override suspend fun readLine(timeoutMs: Long): String {
         check(isConnected) { "Simulator not connected" }
-        val lfIdx = rxQueue.indexOfFirst { it == 0x0A.toByte() }
-        check(lfIdx != -1) { "Simulator RX: no ASCII line available" }
-        val raw = ByteArray(lfIdx + 1)
-        for (i in 0..lfIdx) {
-            raw[i] = rxQueue.removeFirst()
+        val raw = synchronized(ioLock) {
+            var totalBeforeLf = -1
+            var scanned = 0
+            for (chunkIdx in 0 until rxQueue.size) {
+                val chunk = rxQueue[chunkIdx]
+                val start = if (chunkIdx == 0) rxHeadOffset else 0
+                for (i in start until chunk.size) {
+                    if (chunk[i] == 0x0A.toByte()) {
+                        totalBeforeLf = scanned + (i - start) + 1
+                        break
+                    }
+                }
+                if (totalBeforeLf != -1) break
+                scanned += chunk.size - start
+            }
+            check(totalBeforeLf != -1) { "Simulator RX: no ASCII line available" }
+            readFromQueueLocked(totalBeforeLf)
         }
         val text = buildString(raw.size) {
             for (b in raw) {
@@ -429,5 +467,14 @@ class SimulatedVnaTransport : VnaTransport {
             hex = TinyProtocol.toHexPreview(raw),
         )
         return text
+    }
+
+    companion object {
+        private val HF_MULTIBAND_BRANCHES = arrayOf(
+            doubleArrayOf(7_100_000.0, 52.0, 12.0),
+            doubleArrayOf(14_200_000.0, 48.0, 12.0),
+            doubleArrayOf(21_200_000.0, 55.0, 11.0),
+            doubleArrayOf(28_900_000.0, 54.0, 10.0),
+        )
     }
 }

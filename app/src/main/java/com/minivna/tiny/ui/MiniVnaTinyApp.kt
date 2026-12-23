@@ -1,8 +1,6 @@
 package com.minivna.tiny.ui
 
-import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,14 +69,15 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.storage.StorageMediaType
 import com.minivna.tiny.storage.VnaThemeMode
 import com.minivna.tiny.ui.components.NavQuickAccessButtons
 import com.minivna.tiny.ui.components.StorageLocationDialog
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.screens.AboutScreen
 import com.minivna.tiny.ui.screens.AntennaCheckScreen
 import com.minivna.tiny.ui.screens.CableScreen
+import com.minivna.tiny.ui.screens.CalSubTab
 import com.minivna.tiny.ui.screens.CalibrationScreen
 import com.minivna.tiny.ui.screens.DeviceScreen
 import com.minivna.tiny.ui.screens.GeneratorScreen
@@ -112,13 +112,22 @@ fun MiniVnaTinyApp(
     viewModel: VnaViewModel,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
+    val thermalUiState by viewModel.thermalUiState.collectAsStateWithLifecycle()
     val colors = VnaTheme.colors
-    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val graphicsLayer = rememberGraphicsLayer()
     var showStorageDialog by remember { mutableStateOf(false) }
     var pendingStoragePickerType by remember { mutableStateOf<StorageMediaType?>(null) }
+    var pendingCalSubTab by rememberSaveable { mutableStateOf(CalSubTab.S11_SOL) }
+
+    val selectTabWithReset: (VnaTab) -> Unit = { tab ->
+        if (tab != VnaTab.CALIBRATION) {
+            pendingCalSubTab = CalSubTab.S11_SOL
+        }
+        viewModel.selectTab(tab)
+    }
 
     BackHandler(enabled = state.activeTab == VnaTab.ABOUT) {
         viewModel.navigateBackFromAbout()
@@ -148,23 +157,16 @@ fun MiniVnaTinyApp(
     val importJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val text = readUriText(context, uri)
-        if (text != null) {
-            viewModel.importCalibrationJsonString(text)
+        if (uri != null) {
+            viewModel.importCalibrationFromUri(uri)
         }
     }
 
     val importSweepLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val text = readUriText(context, uri)
-        val fileName = queryDisplayName(context, uri)
-        if (text != null) {
-            viewModel.importSweepFile(text, fileName)
-        } else {
-            viewModel.reportStatusMessage("Could not read selected file")
+        if (uri != null) {
+            viewModel.importSweepFromUri(uri)
         }
     }
 
@@ -177,7 +179,11 @@ fun MiniVnaTinyApp(
         }
     }
 
-    val exportActions = buildContextualExports(state.activeTab, viewModel)
+    val hasS11Sweep = state.s11Sweep != null
+    val hasS21Sweep = state.s21Sweep != null
+    val exportActions = remember(state.activeTab, hasS11Sweep, hasS21Sweep) {
+        buildContextualExports(state.activeTab, hasS11Sweep, hasS21Sweep, viewModel)
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -206,6 +212,11 @@ fun MiniVnaTinyApp(
                         state = state,
                         isLandscape = isLandscape,
                         viewModel = viewModel,
+                        calInitialSubTab = pendingCalSubTab,
+                        onOpenCalZizl = {
+                            pendingCalSubTab = CalSubTab.ZIZL
+                            viewModel.selectTab(VnaTab.CALIBRATION)
+                        },
                         onImportCalJson = {
                             importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                         },
@@ -216,14 +227,18 @@ fun MiniVnaTinyApp(
             if (isLandscape) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     LandscapeNavRail(
-                        state = state,
-                        onSelectTab = viewModel::selectTab,
+                        activeTab = state.activeTab,
+                        themeMode = state.themeMode,
+                        isConnected = state.connectionKind != ConnectionKind.NONE,
+                        hasAttachedUsb = state.attachedUsbDeviceCount > 0,
+                        thermalStatus = thermalUiState.status,
+                        onSelectTab = selectTabWithReset,
                         onToggleTheme = viewModel::toggleThemeMode,
                         onScreenshot = captureScreenshot,
                         exportActions = exportActions,
                         onOpenStorageSettings = { showStorageDialog = true },
                         onLoadSweepFile = { importSweepLauncher.launch(arrayOf("*/*")) },
-                        onOpenAbout = { viewModel.selectTab(VnaTab.ABOUT) },
+                        onOpenAbout = { selectTabWithReset(VnaTab.ABOUT) },
                     )
                     VerticalDivider(color = colors.surfaceBorder)
                     Column(
@@ -231,9 +246,9 @@ fun MiniVnaTinyApp(
                             .weight(1f)
                             .fillMaxHeight(),
                     ) {
-                        if (state.isScanning) {
+                        if (scanProgress.isScanning) {
                             LinearProgressIndicator(
-                                progress = { state.sweepProgressPct.coerceIn(0f, 1f) },
+                                progress = { scanProgress.progressPct.coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(2.5.dp),
@@ -251,18 +266,22 @@ fun MiniVnaTinyApp(
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
                     PortraitNavStrip(
-                        state = state,
-                        onSelectTab = viewModel::selectTab,
+                        activeTab = state.activeTab,
+                        themeMode = state.themeMode,
+                        isConnected = state.connectionKind != ConnectionKind.NONE,
+                        hasAttachedUsb = state.attachedUsbDeviceCount > 0,
+                        thermalStatus = thermalUiState.status,
+                        onSelectTab = selectTabWithReset,
                         onToggleTheme = viewModel::toggleThemeMode,
                         onScreenshot = captureScreenshot,
                         exportActions = exportActions,
                         onOpenStorageSettings = { showStorageDialog = true },
                         onLoadSweepFile = { importSweepLauncher.launch(arrayOf("*/*")) },
-                        onOpenAbout = { viewModel.selectTab(VnaTab.ABOUT) },
+                        onOpenAbout = { selectTabWithReset(VnaTab.ABOUT) },
                     )
-                    if (state.isScanning) {
+                    if (scanProgress.isScanning) {
                         LinearProgressIndicator(
-                            progress = { state.sweepProgressPct.coerceIn(0f, 1f) },
+                            progress = { scanProgress.progressPct.coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(2.5.dp),
@@ -298,11 +317,14 @@ private fun ActiveTabContent(
     state: VnaUiState,
     isLandscape: Boolean,
     viewModel: VnaViewModel,
+    calInitialSubTab: CalSubTab,
+    onOpenCalZizl: () -> Unit,
     onImportCalJson: () -> Unit,
 ) {
     when (state.activeTab) {
         VnaTab.DEVICE -> DeviceScreen(
             state = state,
+            isLandscape = isLandscape,
             onConnectUsb = viewModel::connectUsb,
             onConnectSim = viewModel::connectSimulator,
             onDisconnect = viewModel::disconnect,
@@ -357,7 +379,6 @@ private fun ActiveTabContent(
         VnaTab.CALIBRATION -> CalibrationScreen(
             state = state,
             isLandscape = isLandscape,
-            zizlPreviewText = viewModel.formatZizlPreviewDisplay(),
             onSetS11ScopeMode = viewModel::setCalS11ScopeMode,
             onToggleS11Block = viewModel::toggleCalS11Block,
             onClearS11SelectedBlocks = { viewModel.clearS11Calibration(selectedOnly = true) },
@@ -384,6 +405,7 @@ private fun ActiveTabContent(
             onUpdateZizl = viewModel::updateZizlSettings,
             onExportCalJson = viewModel::saveCalibrationJson,
             onImportCalJson = onImportCalJson,
+            initialSubTab = calInitialSubTab,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -391,6 +413,7 @@ private fun ActiveTabContent(
             state = state,
             onUpdateParams = viewModel::updateCableParams,
             onMeasureCable = viewModel::runCableMeasure,
+            onStopSweep = viewModel::stopSweep,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -400,6 +423,8 @@ private fun ActiveTabContent(
             onUpdateParams = viewModel::updateRlcParams,
             onApplyPreset = viewModel::applyRlcPreset,
             onMeasureRlc = viewModel::runRlcSweep,
+            onStopSweep = viewModel::stopSweep,
+            onNavigateZizl = onOpenCalZizl,
             onSelectViewMode = viewModel::setRlcDisplayMode,
             onSelectMarker = viewModel::selectRlcActiveMarker,
             onMoveMarker = viewModel::moveRlcMarker,
@@ -436,8 +461,8 @@ private fun ActiveTabContent(
             onToggleShowX = viewModel::toggleAntennaShowX,
             onToggleShowRl = viewModel::toggleAntennaShowRl,
             onCycleSwrScale = viewModel::cycleAntennaSwrScale,
-            onCycleOhmScale = viewModel::cycleS11OhmScale,
-            onCycleDbScale = viewModel::cycleS11DbScale,
+            onCycleOhmScale = viewModel::cycleAntennaOhmScale,
+            onCycleDbScale = viewModel::cycleAntennaDbScale,
             onSelectMarker = viewModel::selectAntennaActiveMarker,
             onMoveMarker = viewModel::moveAntennaMarker,
             onAddMarker = viewModel::addAntennaMarker,
@@ -458,6 +483,7 @@ private fun ActiveTabContent(
         )
 
         VnaTab.ABOUT -> AboutScreen(
+            isLandscape = isLandscape,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -465,7 +491,11 @@ private fun ActiveTabContent(
 
 @Composable
 private fun PortraitNavStrip(
-    state: VnaUiState,
+    activeTab: VnaTab,
+    themeMode: VnaThemeMode,
+    isConnected: Boolean,
+    hasAttachedUsb: Boolean,
+    thermalStatus: ThermalStatus,
     onSelectTab: (VnaTab) -> Unit,
     onToggleTheme: () -> Unit,
     onScreenshot: () -> Unit,
@@ -490,12 +520,14 @@ private fun PortraitNavStrip(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             DeviceNavButton(
-                state = state,
+                isConnected = isConnected,
+                hasAttachedUsb = hasAttachedUsb,
+                thermal = thermalStatus,
                 onClick = { onSelectTab(VnaTab.DEVICE) },
             )
 
             ScreenSelectorDropdown(
-                activeTab = state.activeTab,
+                activeTab = activeTab,
                 onSelectTab = onSelectTab,
                 isCompactRail = false,
                 modifier = Modifier.weight(1f),
@@ -510,8 +542,8 @@ private fun PortraitNavStrip(
             )
 
             OverflowMenuButton(
-                themeMode = state.themeMode,
-                isAboutActive = state.activeTab == VnaTab.ABOUT,
+                themeMode = themeMode,
+                isAboutActive = activeTab == VnaTab.ABOUT,
                 onToggleTheme = onToggleTheme,
                 onOpenStorageSettings = onOpenStorageSettings,
                 onOpenAbout = onOpenAbout,
@@ -522,7 +554,11 @@ private fun PortraitNavStrip(
 
 @Composable
 private fun LandscapeNavRail(
-    state: VnaUiState,
+    activeTab: VnaTab,
+    themeMode: VnaThemeMode,
+    isConnected: Boolean,
+    hasAttachedUsb: Boolean,
+    thermalStatus: ThermalStatus,
     onSelectTab: (VnaTab) -> Unit,
     onToggleTheme: () -> Unit,
     onScreenshot: () -> Unit,
@@ -547,7 +583,9 @@ private fun LandscapeNavRail(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             DeviceNavButton(
-                state = state,
+                isConnected = isConnected,
+                hasAttachedUsb = hasAttachedUsb,
+                thermal = thermalStatus,
                 onClick = { onSelectTab(VnaTab.DEVICE) },
                 isLandscapeRail = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -556,7 +594,7 @@ private fun LandscapeNavRail(
             HorizontalDivider(color = colors.surfaceBorder)
 
             ScreenSelectorDropdown(
-                activeTab = state.activeTab,
+                activeTab = activeTab,
                 onSelectTab = onSelectTab,
                 isCompactRail = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -573,8 +611,8 @@ private fun LandscapeNavRail(
             )
 
             OverflowMenuButton(
-                themeMode = state.themeMode,
-                isAboutActive = state.activeTab == VnaTab.ABOUT,
+                themeMode = themeMode,
+                isAboutActive = activeTab == VnaTab.ABOUT,
                 onToggleTheme = onToggleTheme,
                 onOpenStorageSettings = onOpenStorageSettings,
                 onOpenAbout = onOpenAbout,
@@ -622,7 +660,7 @@ private fun ScreenSelectorDropdown(
                     )
                     Icon(
                         imageVector = Icons.Rounded.ArrowDropDown,
-                        contentDescription = "Select Screen",
+                        contentDescription = null,
                         tint = fgColor,
                         modifier = Modifier.size(16.dp),
                     )
@@ -646,7 +684,7 @@ private fun ScreenSelectorDropdown(
                     )
                     Icon(
                         imageVector = Icons.Rounded.ArrowDropDown,
-                        contentDescription = "Select Screen",
+                        contentDescription = null,
                         tint = fgColor,
                         modifier = Modifier.size(20.dp),
                     )
@@ -682,18 +720,19 @@ private fun ScreenSelectorDropdown(
 
 @Composable
 private fun DeviceNavButton(
-    state: VnaUiState,
+    isConnected: Boolean,
+    hasAttachedUsb: Boolean,
+    thermal: ThermalStatus,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isLandscapeRail: Boolean = false,
 ) {
     val colors = VnaTheme.colors
     val dotColor = when {
-        state.connectionKind != ConnectionKind.NONE -> colors.secondaryAccent
-        state.attachedUsbDevices.isNotEmpty() -> colors.tertiaryAccent
+        isConnected -> colors.secondaryAccent
+        hasAttachedUsb -> colors.tertiaryAccent
         else -> colors.textSubtle
     }
-    val thermal = state.thermalStatus
     val tempText = thermal.tempC?.let { "${RfFormatters.formatFixed(it, 1)}°C" } ?: "—°C"
     val rateText = ThermalStability.formatCompactRate(thermal.rateCPerMin)
     val tempColor = colors.thermalColor(thermal.state)
@@ -942,6 +981,8 @@ private fun OverflowMenuButton(
 
 private fun buildContextualExports(
     tab: VnaTab,
+    hasS11Sweep: Boolean,
+    hasS21Sweep: Boolean,
     viewModel: VnaViewModel,
 ): List<Pair<String, () -> Unit>> = when (tab) {
     VnaTab.DEVICE -> listOf(
@@ -963,49 +1004,30 @@ private fun buildContextualExports(
     )
     VnaTab.ABOUT -> emptyList()
     else -> buildList {
-        if (viewModel.exportS11CsvOrNull() != null) {
+        if (hasS11Sweep) {
             add("Save S11 CSV" to viewModel::saveS11Csv)
             add("Save Touchstone (.s1p)" to viewModel::saveS11Touchstone)
         }
-        if (viewModel.exportS21CsvOrNull() != null) {
+        if (hasS21Sweep) {
             add("Save S21 CSV" to viewModel::saveS21Csv)
         }
         add("Export Calibration JSON" to viewModel::saveCalibrationJson)
     }
 }
 
-private fun readUriText(context: Context, uri: Uri): String? = runCatching {
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        input.bufferedReader(Charsets.UTF_8).readText()
-    }
-}.getOrNull()
-
-private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0) cursor.getString(idx) else null
-        } else {
-            null
-        }
-    }
-}.getOrNull() ?: uri.lastPathSegment
-
 @Preview(name = "Portrait Nav Strip (Device Info + dT)", device = Devices.PHONE)
 @Composable
 private fun PortraitNavStripPinnedCablePreview() {
     VnaTheme(darkTheme = true) {
         PortraitNavStrip(
-            state = VnaUiState(
-                activeTab = VnaTab.DEVICE,
-                connectionKind = ConnectionKind.USB,
+            activeTab = VnaTab.DEVICE,
+            themeMode = VnaThemeMode.DARK,
+            isConnected = true,
+            hasAttachedUsb = false,
+            thermalStatus = ThermalStatus(
                 tempC = 47.0,
-                thermalStatus = ThermalStatus(
-                    tempC = 47.0,
-                    state = ThermalState.STABLE,
-                    rateCPerMin = 0.08,
-                    isConverged = true,
-                ),
+                state = ThermalState.STABLE,
+                rateCPerMin = 0.08,
             ),
             onSelectTab = {},
             onToggleTheme = {},
@@ -1023,16 +1045,14 @@ private fun PortraitNavStripPinnedCablePreview() {
 private fun PortraitNavStripLightPreview() {
     VnaTheme(darkTheme = false) {
         PortraitNavStrip(
-            state = VnaUiState(
-                activeTab = VnaTab.DEVICE,
-                connectionKind = ConnectionKind.USB,
+            activeTab = VnaTab.DEVICE,
+            themeMode = VnaThemeMode.LIGHT,
+            isConnected = true,
+            hasAttachedUsb = false,
+            thermalStatus = ThermalStatus(
                 tempC = 47.0,
-                thermalStatus = ThermalStatus(
-                    tempC = 47.0,
-                    state = ThermalState.STABLE,
-                    rateCPerMin = 0.08,
-                    isConverged = true,
-                ),
+                state = ThermalState.STABLE,
+                rateCPerMin = 0.08,
             ),
             onSelectTab = {},
             onToggleTheme = {},
@@ -1051,15 +1071,14 @@ private fun LandscapeNavRailPreview() {
     VnaTheme(darkTheme = true) {
         Row {
             LandscapeNavRail(
-                state = VnaUiState(
-                    activeTab = VnaTab.S11,
-                    connectionKind = ConnectionKind.USB,
+                activeTab = VnaTab.S11,
+                themeMode = VnaThemeMode.DARK,
+                isConnected = true,
+                hasAttachedUsb = false,
+                thermalStatus = ThermalStatus(
                     tempC = 26.5,
-                    thermalStatus = ThermalStatus(
-                        tempC = 26.5,
-                        state = ThermalState.COLD,
-                        rateCPerMin = 2.45,
-                    ),
+                    state = ThermalState.WARMING,
+                    rateCPerMin = 2.45,
                 ),
                 onSelectTab = {},
                 onToggleTheme = {},

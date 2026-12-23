@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,6 +47,7 @@ import com.minivna.tiny.dsp.S11Point
 import com.minivna.tiny.dsp.S11SweepResult
 import com.minivna.tiny.dsp.TinyDsp
 import com.minivna.tiny.ui.components.BadgeTone
+import com.minivna.tiny.ui.components.CompactIconActionButton
 import com.minivna.tiny.ui.components.CompactNumericField
 import com.minivna.tiny.ui.components.StatusBadge
 import com.minivna.tiny.ui.components.VnaConfigDialog
@@ -334,7 +334,6 @@ private fun MultiBandCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MultiBandConfigDialog(
     selectedIds: Set<String>,

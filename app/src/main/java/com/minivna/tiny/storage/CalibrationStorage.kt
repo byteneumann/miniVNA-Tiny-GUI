@@ -1,6 +1,5 @@
 package com.minivna.tiny.storage
 
-import android.content.Context
 import com.minivna.tiny.dsp.CalScopeMode
 import com.minivna.tiny.dsp.CalibrationBlocks
 import com.minivna.tiny.dsp.Complex
@@ -9,9 +8,12 @@ import com.minivna.tiny.dsp.FilterMode
 import com.minivna.tiny.protocol.RawSample
 import com.minivna.tiny.protocol.RawScanBlock
 import com.minivna.tiny.protocol.ScanMode
+import com.minivna.tiny.protocol.TinyProtocol
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.Writer
+import java.util.Locale
 
 data class S11BlockRawCal(
     val open: RawScanBlock? = null,
@@ -27,6 +29,11 @@ data class S11BlockRawCal(
         short = short?.takeIf { it.source == allowedSource },
         load = load?.takeIf { it.source == allowedSource },
     )
+
+    fun allSourcesMatch(allowedSource: String): Boolean =
+        (open == null || open.source == allowedSource) &&
+            (short == null || short.source == allowedSource) &&
+            (load == null || load.source == allowedSource)
 
     fun coversRange(startHz: Long, stopHz: Long): Boolean {
         val o = open ?: return false
@@ -50,6 +57,10 @@ data class S21BlockRawCal(
         topen = topen?.takeIf { it.source == allowedSource },
         loop = loop?.takeIf { it.source == allowedSource },
     )
+
+    fun allSourcesMatch(allowedSource: String): Boolean =
+        (topen == null || topen.source == allowedSource) &&
+            (loop == null || loop.source == allowedSource)
 }
 
 data class RawCalSet(
@@ -68,6 +79,12 @@ data class RawCalSet(
         s11Custom = s11Custom.filterSource(allowedSource),
         s21Custom = s21Custom.filterSource(allowedSource),
     )
+
+    fun allSourcesMatch(allowedSource: String): Boolean =
+        s11Blocks.values.all { it.allSourcesMatch(allowedSource) } &&
+            s21Blocks.values.all { it.allSourcesMatch(allowedSource) } &&
+            s11Custom.allSourcesMatch(allowedSource) &&
+            s21Custom.allSourcesMatch(allowedSource)
 
     fun hasAnyS11(): Boolean = s11Custom.hasAny() || s11Blocks.values.any { it.hasAny() }
 
@@ -137,18 +154,12 @@ val DEFAULT_HAM_BAND_PRESETS: List<HamBandPreset> = listOf(
 
 val DEFAULT_GEN_PRESETS: List<Double> = DEFAULT_HAM_BAND_PRESETS.map { it.freqMhz }
 
-private val LEGACY_DEFAULT_GEN_PRESETS: List<Double> =
-    listOf(7.05, 14.1, 28.4, 50.1, 145.5, 433.5, 1296.0)
-
 fun findHamBandPreset(freqMhz: Double): HamBandPreset? =
     DEFAULT_HAM_BAND_PRESETS.firstOrNull { kotlin.math.abs(it.freqMhz - freqMhz) < 1e-6 }
 
 fun isDefaultGenPreset(freqMhz: Double): Boolean = findHamBandPreset(freqMhz) != null
 
 fun mergeWithDefaultGenPresets(presets: List<Double>): List<Double> {
-    if (presets.isNotEmpty() && presets.all { p -> LEGACY_DEFAULT_GEN_PRESETS.any { kotlin.math.abs(it - p) < 1e-6 } }) {
-        return DEFAULT_GEN_PRESETS
-    }
     val merged = DEFAULT_GEN_PRESETS.toMutableList()
     for (p in presets) {
         if (p.isFinite() && p in 1.0..3000.0 && merged.none { kotlin.math.abs(it - p) < 1e-6 }) {
@@ -159,32 +170,39 @@ fun mergeWithDefaultGenPresets(presets: List<Double>): List<Double> {
 }
 
 /**
- * File-backed JSON calibration and DSP configuration storage in `context.filesDir`
- * using the v2 `{ schemaVersion: 2, calType, dspConfig, rawCal, genPresetsMhz }` schema.
+ * Pure-Kotlin JSON calibration and DSP configuration storage using the v2
+ * `{ schemaVersion: 2, calType, dspConfig, rawCal, genPresetsMhz }` schema.
+ * Writes stream directly to avoid allocating large `JSONObject` DOM trees.
  */
 object CalibrationStorage {
-    private const val FILE_NAME = "minivna_calibration_v2.json"
+    internal const val FILE_NAME = "minivna_calibration_v2.json"
     const val SCHEMA_VERSION = 2
-
-    fun defaultCalibrationFile(context: Context): File = File(context.filesDir, FILE_NAME)
+    const val MAX_GEN_PRESETS = 128
 
     fun loadFromFile(file: File): CalibrationProfile {
         if (!file.exists()) return CalibrationProfile()
         return try {
             deserializeCalibrationJson(file.readText(Charsets.UTF_8))
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             CalibrationProfile()
         }
     }
 
     fun saveToFile(file: File, profile: CalibrationProfile) {
-        file.parentFile?.mkdirs()
-        val json = serializeCalibrationJson(profile, pretty = false)
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json, Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            file.writeText(json, Charsets.UTF_8)
+        val parent = file.parentFile ?: File(".")
+        parent.mkdirs()
+        val tmp = File.createTempFile("cal_", ".tmp", parent)
+        try {
+            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writeCalibrationJson(writer, profile, pretty = false)
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
             tmp.delete()
+            throw t
         }
     }
 
@@ -207,37 +225,174 @@ object CalibrationStorage {
     }
 
     fun serializeCalibrationJson(profile: CalibrationProfile, pretty: Boolean = false): String {
-        val root = JSONObject()
-        root.put("schemaVersion", SCHEMA_VERSION)
-        root.put("calType", detectCalType(profile.rawCal))
-        root.put("dspConfig", dspConfigToJson(profile.dspConfig))
-
-        val s11BlocksObj = JSONObject()
-        profile.rawCal.s11Blocks.forEach { (id, block) ->
-            if (block.hasAny()) s11BlocksObj.put(id, s11BlockCalToJson(block))
+        val sb = StringBuilder(if (profile.rawCal.hasAny()) 65_536 else 1_024)
+        val writer = object : Writer() {
+            override fun write(cbuf: CharArray, off: Int, len: Int) {
+                sb.append(cbuf, off, len)
+            }
+            override fun write(str: String) {
+                sb.append(str)
+            }
+            override fun write(c: Int) {
+                sb.append(c.toChar())
+            }
+            override fun flush() = Unit
+            override fun close() = Unit
         }
-        val s21BlocksObj = JSONObject()
-        profile.rawCal.s21Blocks.forEach { (id, block) ->
-            if (block.hasAny()) s21BlocksObj.put(id, s21BlockCalToJson(block))
+        writeCalibrationJson(writer, profile, pretty)
+        return sb.toString()
+    }
+
+    fun writeCalibrationJson(writer: Writer, profile: CalibrationProfile, pretty: Boolean = false) {
+        val nl = if (pretty) "\n" else ""
+        val sp = if (pretty) " " else ""
+        fun indent(level: Int) {
+            if (pretty) repeat(level * 2) { writer.write(' '.code) }
+        }
+        fun writeNum(v: Double, fallback: Double = 0.0) {
+            val safe = if (v.isFinite()) v else fallback
+            writer.write(safe.toString())
+        }
+        fun writeEscapedString(s: String) {
+            writer.write('"'.code)
+            for (ch in s) {
+                when (ch) {
+                    '"' -> writer.write("\\\"")
+                    '\\' -> writer.write("\\\\")
+                    '\b' -> writer.write("\\b")
+                    '\u000C' -> writer.write("\\f")
+                    '\n' -> writer.write("\\n")
+                    '\r' -> writer.write("\\r")
+                    '\t' -> writer.write("\\t")
+                    else -> if (ch.code < 0x20) {
+                        writer.write(String.format(Locale.US, "\\u%04x", ch.code))
+                    } else {
+                        writer.write(ch.code)
+                    }
+                }
+            }
+            writer.write('"'.code)
+        }
+        fun writeRawBlock(b: RawScanBlock?, level: Int) {
+            if (b == null) {
+                writer.write("null")
+                return
+            }
+            writer.write("{$nl")
+            indent(level + 1); writer.write("\"mode\":$sp"); writeEscapedString(b.mode.name); writer.write(",$nl")
+            indent(level + 1); writer.write("\"startHz\":$sp${b.startHz},$nl")
+            indent(level + 1); writer.write("\"stopHz\":$sp${b.stopHz},$nl")
+            indent(level + 1); writer.write("\"numSamples\":$sp${b.numSamples},$nl")
+            indent(level + 1); writer.write("\"overscans\":$sp${b.overscans},$nl")
+            indent(level + 1); writer.write("\"tempC\":$sp"); writeNum(b.tempC, 40.0); writer.write(",$nl")
+            indent(level + 1); writer.write("\"supplyV\":$sp")
+            val sup = b.supplyV?.takeIf { it.isFinite() }
+            if (sup != null) writer.write(sup.toString()) else writer.write("null")
+            writer.write(",$nl")
+            indent(level + 1); writer.write("\"source\":$sp"); writeEscapedString(b.source); writer.write(",$nl")
+            indent(level + 1); writer.write("\"samples\":$sp[")
+            if (b.samples.isNotEmpty()) {
+                writer.write(nl)
+                for (i in b.samples.indices) {
+                    val s = b.samples[i]
+                    indent(level + 2)
+                    writer.write("{\"frequencyHz\":$sp${s.frequencyHz},$sp\"p1\":$sp")
+                    writeNum(s.p1); writer.write(",$sp\"p2\":$sp")
+                    writeNum(s.p2); writer.write(",$sp\"p3\":$sp")
+                    writeNum(s.p3); writer.write(",$sp\"p4\":$sp")
+                    writeNum(s.p4); writer.write(",$sp\"i\":$sp")
+                    writeNum(s.i); writer.write(",$sp\"q\":$sp")
+                    writeNum(s.q); writer.write("}")
+                    if (i < b.samples.lastIndex) writer.write(",")
+                    writer.write(nl)
+                }
+                indent(level + 1)
+            }
+            writer.write("]$nl")
+            indent(level); writer.write("}")
+        }
+        fun writeS11Block(b: S11BlockRawCal, level: Int) {
+            writer.write("{$nl")
+            indent(level + 1); writer.write("\"open\":$sp"); writeRawBlock(b.open, level + 1); writer.write(",$nl")
+            indent(level + 1); writer.write("\"short\":$sp"); writeRawBlock(b.short, level + 1); writer.write(",$nl")
+            indent(level + 1); writer.write("\"load\":$sp"); writeRawBlock(b.load, level + 1); writer.write(nl)
+            indent(level); writer.write("}")
+        }
+        fun writeS21Block(b: S21BlockRawCal, level: Int) {
+            writer.write("{$nl")
+            indent(level + 1); writer.write("\"topen\":$sp"); writeRawBlock(b.topen, level + 1); writer.write(",$nl")
+            indent(level + 1); writer.write("\"loop\":$sp"); writeRawBlock(b.loop, level + 1); writer.write(nl)
+            indent(level); writer.write("}")
         }
 
-        val rawObj = JSONObject().apply {
-            put("s11Mode", profile.rawCal.s11Mode.name)
-            put("s21Mode", profile.rawCal.s21Mode.name)
-            put("s11Blocks", s11BlocksObj)
-            put("s21Blocks", s21BlocksObj)
-            put("s11Custom", s11BlockCalToJson(profile.rawCal.s11Custom))
-            put("s21Custom", s21BlockCalToJson(profile.rawCal.s21Custom))
-        }
-        root.put("rawCal", rawObj)
+        val c = profile.dspConfig
+        writer.write("{$nl")
+        indent(1); writer.write("\"schemaVersion\":$sp$SCHEMA_VERSION,$nl")
+        indent(1); writer.write("\"calType\":$sp"); writeEscapedString(detectCalType(profile.rawCal)); writer.write(",$nl")
 
-        val presetsArr = JSONArray()
-        for (p in profile.genPresetsMhz) {
-            if (p.isFinite()) presetsArr.put(p)
-        }
-        root.put("genPresetsMhz", presetsArr)
+        indent(1); writer.write("\"dspConfig\":$sp{$nl")
+        indent(2); writer.write("\"enableTempIqComp\":$sp${c.enableTempIqComp},$nl")
+        indent(2); writer.write("\"tempRefC\":$sp"); writeNum(c.tempRefC, 40.0); writer.write(",$nl")
+        indent(2); writer.write("\"tempCorrection\":$sp"); writeNum(c.tempCorrection); writer.write(",$nl")
+        indent(2); writer.write("\"gainCorrection\":$sp"); writeNum(c.gainCorrection, 1.0); writer.write(",$nl")
+        indent(2); writer.write("\"phaseCorrectionDeg\":$sp"); writeNum(c.phaseCorrectionDeg); writer.write(",$nl")
+        indent(2); writer.write("\"ifPhaseCorrectionDegPerC\":$sp"); writeNum(c.ifPhaseCorrectionDegPerC); writer.write(",$nl")
+        indent(2); writer.write("\"peakSuppression\":$sp${c.peakSuppression},$nl")
+        indent(2); writer.write("\"filterMode\":$sp"); writeEscapedString(c.filterMode.id); writer.write(",$nl")
+        indent(2); writer.write("\"freqCorrection\":$sp"); writeNum(c.freqCorrection, 1.0); writer.write(",$nl")
+        indent(2); writer.write("\"z0\":$sp{$nl")
+        indent(3); writer.write("\"re\":$sp"); writeNum(c.z0.re, 50.0); writer.write(",$nl")
+        indent(3); writer.write("\"im\":$sp"); writeNum(c.z0.im); writer.write(nl)
+        indent(2); writer.write("},$nl")
+        indent(2); writer.write("\"maxLossDb\":$sp"); writeNum(c.maxLossDb, -120.0); writer.write(nl)
+        indent(1); writer.write("},$nl")
 
-        return if (pretty) root.toString(2) else root.toString()
+        indent(1); writer.write("\"rawCal\":$sp{$nl")
+        indent(2); writer.write("\"s11Mode\":$sp"); writeEscapedString(profile.rawCal.s11Mode.name); writer.write(",$nl")
+        indent(2); writer.write("\"s21Mode\":$sp"); writeEscapedString(profile.rawCal.s21Mode.name); writer.write(",$nl")
+
+        val s11Entries = profile.rawCal.s11Blocks.entries.filter { it.value.hasAny() }
+        indent(2); writer.write("\"s11Blocks\":$sp{")
+        if (s11Entries.isNotEmpty()) {
+            writer.write(nl)
+            s11Entries.forEachIndexed { idx, (id, block) ->
+                indent(3); writeEscapedString(id); writer.write(":$sp")
+                writeS11Block(block, 3)
+                if (idx < s11Entries.lastIndex) writer.write(",")
+                writer.write(nl)
+            }
+            indent(2)
+        }
+        writer.write("},$nl")
+
+        val s21Entries = profile.rawCal.s21Blocks.entries.filter { it.value.hasAny() }
+        indent(2); writer.write("\"s21Blocks\":$sp{")
+        if (s21Entries.isNotEmpty()) {
+            writer.write(nl)
+            s21Entries.forEachIndexed { idx, (id, block) ->
+                indent(3); writeEscapedString(id); writer.write(":$sp")
+                writeS21Block(block, 3)
+                if (idx < s21Entries.lastIndex) writer.write(",")
+                writer.write(nl)
+            }
+            indent(2)
+        }
+        writer.write("},$nl")
+
+        indent(2); writer.write("\"s11Custom\":$sp"); writeS11Block(profile.rawCal.s11Custom, 2); writer.write(",$nl")
+        indent(2); writer.write("\"s21Custom\":$sp"); writeS21Block(profile.rawCal.s21Custom, 2); writer.write(nl)
+        indent(1); writer.write("},$nl")
+
+        val finitePresets = profile.genPresetsMhz.filter { it.isFinite() }
+        indent(1); writer.write("\"genPresetsMhz\":$sp[")
+        if (finitePresets.isNotEmpty()) {
+            finitePresets.forEachIndexed { idx, p ->
+                if (idx > 0) writer.write(",$sp")
+                writer.write(p.toString())
+            }
+        }
+        writer.write("]$nl")
+        writer.write("}")
     }
 
     fun deserializeCalibrationJson(json: String): CalibrationProfile {
@@ -265,6 +420,7 @@ object CalibrationStorage {
                 val keys = mapObj.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (key !in CalibrationBlocks.ALL_IDS) continue
                     val entry = mapObj.optJSONObject(key)?.let(::jsonToS11BlockCal)
                     if (entry != null && entry.hasAny()) s11Blocks[key] = entry
                 }
@@ -275,6 +431,7 @@ object CalibrationStorage {
                 val keys = mapObj.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (key !in CalibrationBlocks.ALL_IDS) continue
                     val entry = mapObj.optJSONObject(key)?.let(::jsonToS21BlockCal)
                     if (entry != null && entry.hasAny()) s21Blocks[key] = entry
                 }
@@ -297,8 +454,9 @@ object CalibrationStorage {
 
         val presetsArr = root.optJSONArray("genPresetsMhz")
         val presets = if (presetsArr != null && presetsArr.length() > 0) {
+            val limit = minOf(presetsArr.length(), MAX_GEN_PRESETS)
             buildList {
-                for (i in 0 until presetsArr.length()) {
+                for (i in 0 until limit) {
                     val v = presetsArr.optDouble(i, Double.NaN)
                     if (v.isFinite() && v in 1.0..3000.0) add(v)
                 }
@@ -314,10 +472,14 @@ object CalibrationStorage {
         )
     }
 
-    private fun s11BlockCalToJson(b: S11BlockRawCal): JSONObject = JSONObject().apply {
-        put("open", b.open?.let(::rawBlockToJson) ?: JSONObject.NULL)
-        put("short", b.short?.let(::rawBlockToJson) ?: JSONObject.NULL)
-        put("load", b.load?.let(::rawBlockToJson) ?: JSONObject.NULL)
+    private fun JSONObject.optFiniteDouble(
+        key: String,
+        fallback: Double,
+        range: ClosedFloatingPointRange<Double>? = null,
+    ): Double {
+        val raw = optDouble(key, Double.NaN)
+        if (!raw.isFinite()) return fallback
+        return if (range != null && raw !in range) fallback else raw
     }
 
     private fun jsonToS11BlockCal(obj: JSONObject): S11BlockRawCal = S11BlockRawCal(
@@ -326,111 +488,93 @@ object CalibrationStorage {
         load = obj.optJSONObject("load")?.let(::jsonToRawBlock),
     )
 
-    private fun s21BlockCalToJson(b: S21BlockRawCal): JSONObject = JSONObject().apply {
-        put("topen", b.topen?.let(::rawBlockToJson) ?: JSONObject.NULL)
-        put("loop", b.loop?.let(::rawBlockToJson) ?: JSONObject.NULL)
-    }
-
     private fun jsonToS21BlockCal(obj: JSONObject): S21BlockRawCal = S21BlockRawCal(
         topen = obj.optJSONObject("topen")?.let(::jsonToRawBlock),
         loop = obj.optJSONObject("loop")?.let(::jsonToRawBlock),
     )
 
-    private fun dspConfigToJson(c: DspConfig): JSONObject = JSONObject().apply {
-        put("enableTempIqComp", c.enableTempIqComp)
-        put("tempRefC", c.tempRefC)
-        put("tempCorrection", c.tempCorrection)
-        put("gainCorrection", c.gainCorrection)
-        put("phaseCorrectionDeg", c.phaseCorrectionDeg)
-        put("ifPhaseCorrectionDegPerC", c.ifPhaseCorrectionDegPerC)
-        put("peakSuppression", c.peakSuppression)
-        put("filterMode", c.filterMode.id)
-        put("freqCorrection", c.freqCorrection)
-        put("z0", JSONObject().apply {
-            put("re", c.z0.re)
-            put("im", c.z0.im)
-        })
-        put("maxLossDb", c.maxLossDb)
-    }
-
     private fun jsonToDspConfig(obj: JSONObject, d: DspConfig): DspConfig {
         val z0Obj = obj.optJSONObject("z0")
         val z0 = if (z0Obj != null) {
-            Complex(
-                re = z0Obj.optDouble("re", d.z0.re),
-                im = z0Obj.optDouble("im", d.z0.im),
-            )
+            val re = z0Obj.optFiniteDouble("re", d.z0.re).let { if (it > 0.0) it else d.z0.re }
+            val im = z0Obj.optFiniteDouble("im", d.z0.im)
+            Complex(re = re, im = im)
         } else {
             d.z0
         }
         return DspConfig(
             enableTempIqComp = obj.optBoolean("enableTempIqComp", d.enableTempIqComp),
-            tempRefC = obj.optDouble("tempRefC", d.tempRefC),
-            tempCorrection = obj.optDouble("tempCorrection", d.tempCorrection),
-            gainCorrection = obj.optDouble("gainCorrection", d.gainCorrection),
-            phaseCorrectionDeg = obj.optDouble("phaseCorrectionDeg", d.phaseCorrectionDeg),
-            ifPhaseCorrectionDegPerC = obj.optDouble("ifPhaseCorrectionDegPerC", d.ifPhaseCorrectionDegPerC),
+            tempRefC = obj.optFiniteDouble("tempRefC", d.tempRefC, -40.0..120.0),
+            tempCorrection = obj.optFiniteDouble("tempCorrection", d.tempCorrection, -1.0..1.0),
+            gainCorrection = obj.optFiniteDouble("gainCorrection", d.gainCorrection, 0.1..10.0),
+            phaseCorrectionDeg = obj.optFiniteDouble("phaseCorrectionDeg", d.phaseCorrectionDeg, -90.0..90.0),
+            ifPhaseCorrectionDegPerC = obj.optFiniteDouble("ifPhaseCorrectionDegPerC", d.ifPhaseCorrectionDegPerC, -20.0..20.0),
             peakSuppression = obj.optBoolean("peakSuppression", d.peakSuppression),
             filterMode = FilterMode.fromId(obj.optString("filterMode", d.filterMode.id)),
-            freqCorrection = obj.optDouble("freqCorrection", d.freqCorrection),
+            freqCorrection = obj.optFiniteDouble("freqCorrection", d.freqCorrection, 0.98..1.02),
             z0 = z0,
-            maxLossDb = obj.optDouble("maxLossDb", d.maxLossDb),
+            maxLossDb = obj.optFiniteDouble("maxLossDb", d.maxLossDb, -200.0..-10.0),
         )
-    }
-
-    private fun rawBlockToJson(b: RawScanBlock): JSONObject = JSONObject().apply {
-        put("mode", b.mode.name)
-        put("startHz", b.startHz)
-        put("stopHz", b.stopHz)
-        put("numSamples", b.numSamples)
-        put("overscans", b.overscans)
-        put("tempC", if (b.tempC.isFinite()) b.tempC else 40.0)
-        put("supplyV", b.supplyV?.takeIf { it.isFinite() } ?: JSONObject.NULL)
-        put("source", b.source)
-        val arr = JSONArray()
-        for (s in b.samples) {
-            arr.put(
-                JSONObject().apply {
-                    put("frequencyHz", s.frequencyHz)
-                    put("p1", s.p1)
-                    put("p2", s.p2)
-                    put("p3", s.p3)
-                    put("p4", s.p4)
-                    put("i", s.i)
-                    put("q", s.q)
-                },
-            )
-        }
-        put("samples", arr)
     }
 
     private fun jsonToRawBlock(obj: JSONObject): RawScanBlock? {
         val samplesArr = obj.optJSONArray("samples") ?: return null
+        if (samplesArr.length() > TinyProtocol.SAFE_MAX_SAMPLES) {
+            throw IllegalArgumentException(
+                "Calibration block exceeds maximum of ${TinyProtocol.SAFE_MAX_SAMPLES} samples",
+            )
+        }
         val samples = ArrayList<RawSample>(samplesArr.length())
+        var prevFreqHz = Long.MIN_VALUE
+        var isSorted = true
         for (idx in 0 until samplesArr.length()) {
             val sObj = samplesArr.optJSONObject(idx) ?: continue
+            val freqHz = sObj.optLong("frequencyHz", -1L)
+            if (freqHz <= 0L) continue
+            val p1 = sObj.optDouble("p1", Double.NaN)
+            val p2 = sObj.optDouble("p2", Double.NaN)
+            val p3 = sObj.optDouble("p3", Double.NaN)
+            val p4 = sObj.optDouble("p4", Double.NaN)
+            val i = sObj.optDouble("i", Double.NaN)
+            val q = sObj.optDouble("q", Double.NaN)
+            if (!p1.isFinite() || !p2.isFinite() || !p3.isFinite() || !p4.isFinite() ||
+                !i.isFinite() || !q.isFinite()
+            ) {
+                continue
+            }
+            if (freqHz < prevFreqHz) isSorted = false
+            prevFreqHz = freqHz
             samples.add(
                 RawSample(
-                    frequencyHz = sObj.optLong("frequencyHz", 0L),
-                    p1 = sObj.optDouble("p1", 0.0),
-                    p2 = sObj.optDouble("p2", 0.0),
-                    p3 = sObj.optDouble("p3", 0.0),
-                    p4 = sObj.optDouble("p4", 0.0),
-                    i = sObj.optDouble("i", 0.0),
-                    q = sObj.optDouble("q", 0.0),
+                    frequencyHz = freqHz,
+                    p1 = p1,
+                    p2 = p2,
+                    p3 = p3,
+                    p4 = p4,
+                    i = i,
+                    q = q,
                 ),
             )
         }
         if (samples.isEmpty()) return null
+        if (!isSorted) {
+            samples.sortBy { it.frequencyHz }
+        }
         val mode = if (obj.optString("mode") == "S21") ScanMode.S21 else ScanMode.S11
         val supplyV = if (obj.isNull("supplyV")) null else obj.optDouble("supplyV").takeIf { it.isFinite() }
+        val firstFreq = samples.first().frequencyHz
+        val lastFreq = samples.last().frequencyHz
+        val rawStart = obj.optLong("startHz", firstFreq).takeIf { it > 0L } ?: firstFreq
+        val rawStop = obj.optLong("stopHz", lastFreq).takeIf { it > 0L } ?: lastFreq
+        val normStart = minOf(rawStart, rawStop, firstFreq)
+        val normStop = maxOf(rawStart, rawStop, lastFreq)
         return RawScanBlock(
             mode = mode,
-            startHz = obj.optLong("startHz", samples.first().frequencyHz),
-            stopHz = obj.optLong("stopHz", samples.last().frequencyHz),
-            numSamples = obj.optInt("numSamples", samples.size),
-            overscans = obj.optInt("overscans", 1),
-            tempC = obj.optDouble("tempC", 40.0),
+            startHz = normStart,
+            stopHz = normStop,
+            numSamples = samples.size,
+            overscans = obj.optInt("overscans", 1).coerceIn(1, 16),
+            tempC = obj.optFiniteDouble("tempC", 40.0, -40.0..120.0),
             supplyV = supplyV,
             samples = samples,
             source = obj.optString("source", "unknown"),

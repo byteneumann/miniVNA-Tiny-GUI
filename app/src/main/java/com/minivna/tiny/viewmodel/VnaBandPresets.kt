@@ -1,6 +1,11 @@
 package com.minivna.tiny.viewmodel
 
 import com.minivna.tiny.dsp.S11Point
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 enum class PlotViewMode(val label: String) {
@@ -184,4 +189,65 @@ fun moveMarkerIfAllowed(
     val id = markerId.coerceIn(1, 4)
     if (id == lockedMarkerId) return null
     return markers + (id to index.coerceIn(0, maxIndex.coerceAtLeast(0)))
+}
+
+fun selectMarkerEntry(
+    markers: Map<Int, Int>,
+    markerId: Int,
+    sampleCount: Int,
+): Pair<Map<Int, Int>, Int> {
+    val id = markerId.coerceIn(1, 4)
+    if (id in markers) return markers to id
+    val maxIdx = (sampleCount - 1).coerceAtLeast(0)
+    return (markers + (id to maxIdx / 2)) to id
+}
+
+fun addMarkerEntry(
+    markers: Map<Int, Int>,
+    sampleCount: Int,
+): Pair<Map<Int, Int>, Int>? {
+    if (markers.size >= 4 || sampleCount <= 0) return null
+    val nextId = (1..4).firstOrNull { it !in markers } ?: return null
+    val idx = findBestNewMarkerIndex(markers.values, sampleCount)
+    return (markers + (nextId to idx)) to nextId
+}
+
+fun removeMarkerEntry(
+    markers: Map<Int, Int>,
+    activeMarkerId: Int,
+    markerId: Int,
+): Pair<Map<Int, Int>, Int>? {
+    if (markers.size <= 1) return null
+    val remaining = markers - markerId
+    val nextActive = if (activeMarkerId == markerId) {
+        remaining.keys.minOrNull() ?: 1
+    } else {
+        activeMarkerId
+    }
+    return remaining to nextActive
+}
+
+internal fun launchExclusiveJob(
+    scope: CoroutineScope,
+    getCurrent: () -> Job?,
+    setCurrent: (Job?) -> Unit,
+    onBeforeStart: () -> Unit = {},
+    block: suspend CoroutineScope.(Job) -> Unit,
+): Job {
+    val prev = getCurrent()
+    val job = scope.launch(start = CoroutineStart.LAZY) {
+        val self = checkNotNull(coroutineContext[Job])
+        prev?.cancelAndJoin()
+        onBeforeStart()
+        try {
+            block(self)
+        } finally {
+            if (getCurrent() === self) {
+                setCurrent(null)
+            }
+        }
+    }
+    setCurrent(job)
+    job.start()
+    return job
 }

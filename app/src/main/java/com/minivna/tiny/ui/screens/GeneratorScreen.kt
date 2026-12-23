@@ -3,8 +3,8 @@ package com.minivna.tiny.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,13 +14,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,7 +78,6 @@ internal val GEN_NUDGE_ROWS = listOf(GEN_PLUS_STEPS, GEN_MINUS_STEPS)
 private fun formatPresetMhz(freqMhz: Double): String =
     String.format(Locale.US, "%.3f", freqMhz).trimEnd('0').trimEnd('.')
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GeneratorScreen(
     state: VnaUiState,
@@ -92,7 +95,7 @@ fun GeneratorScreen(
     val currentMhz = state.genFreqMhz.toDoubleOrNull()
     val typedHz = currentMhz?.let { TinyProtocol.clampFrequencyHz(it * 1e6) }
     val pendingRetune = state.genActive && typedHz != null && typedHz != state.genActiveFreqHz
-    val rfOnGreen = if (colors.isDark) Color(0xFF10B981) else Color(0xFF059669)
+    val canOperateRf = !state.isScanning && state.continuousMode == null && !state.isMultiBandRunning
 
     val mainCard: @Composable (Modifier) -> Unit = { mod ->
         VnaSectionCard(
@@ -139,7 +142,7 @@ fun GeneratorScreen(
                         {
                             TextButton(
                                 onClick = onTuneOn,
-                                enabled = !state.isScanning,
+                                enabled = canOperateRf,
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                             ) {
                                 Text(
@@ -169,12 +172,12 @@ fun GeneratorScreen(
 
                 Button(
                     onClick = if (state.genActive) onStopOff else onTuneOn,
-                    enabled = !state.isScanning,
+                    enabled = canOperateRf,
                     shape = RoundedCornerShape(10.dp),
                     colors = if (state.genActive) {
                         ButtonDefaults.buttonColors(
-                            containerColor = rfOnGreen,
-                            contentColor = Color.White,
+                            containerColor = colors.actionPositive,
+                            contentColor = colors.onActionPositive,
                         )
                     } else {
                         ButtonDefaults.buttonColors(
@@ -189,8 +192,9 @@ fun GeneratorScreen(
                     },
                     modifier = Modifier
                         .padding(top = 8.dp)
+                        .width(96.dp)
                         .height(56.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
                         text = if (state.genActive) "RF ON" else "RF OFF",
@@ -302,16 +306,20 @@ fun GeneratorScreen(
                                             .clickable { onSelectPreset(fMhz) }
                                             .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                                     )
-                                    Text(
-                                        text = "×",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.errorRed,
+                                    Box(
+                                        contentAlignment = Alignment.Center,
                                         modifier = Modifier
+                                            .size(36.dp)
                                             .clip(RoundedCornerShape(6.dp))
-                                            .clickable { onRemovePreset(fMhz) }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                                    )
+                                            .clickable { onRemovePreset(fMhz) },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove $freqText MHz preset",
+                                            tint = colors.errorRed,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

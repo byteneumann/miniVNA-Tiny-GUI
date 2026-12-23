@@ -28,8 +28,12 @@ sealed class ImportedSweep {
 object SweepFileParser {
 
     private val WHITESPACE = Regex("\\s+")
+    private val TEMP_C_REGEX = Regex("TempC\\s*:\\s*([-+]?\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
     private const val MAX_LOSS_DB = -120.0
     private const val DEFAULT_Z0 = 50.0
+    private const val MAX_FREQ_HZ = 1e13
+    const val MAX_IMPORT_SAMPLES = 50_000
 
     fun parse(content: String, fileName: String? = null): ImportedSweep {
         val cleaned = stripBom(content).trim()
@@ -53,6 +57,8 @@ object SweepFileParser {
         var z0 = DEFAULT_Z0
         var tempC = Double.NaN
         val samples = mutableListOf<S11Point>()
+        var prevFreqHz = Long.MIN_VALUE
+        var isSorted = true
 
         for (rawLine in cleaned.lineSequence()) {
             val line = rawLine.trim()
@@ -61,10 +67,9 @@ object SweepFileParser {
             val commentIdx = line.indexOf('!')
             if (commentIdx >= 0) {
                 val commentText = line.substring(commentIdx + 1).trim()
-                val tempMatch = Regex("TempC\\s*:\\s*([-+]?\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
-                    .find(commentText)
+                val tempMatch = TEMP_C_REGEX.find(commentText)
                 if (tempMatch != null) {
-                    tempMatch.groupValues[1].toDoubleOrNull()?.let { tempC = it }
+                    tempMatch.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }?.let { tempC = it }
                 }
             }
 
@@ -99,6 +104,10 @@ object SweepFileParser {
                 continue
             }
 
+            if (samples.size >= MAX_IMPORT_SAMPLES) {
+                throw IllegalArgumentException("File exceeds maximum of $MAX_IMPORT_SAMPLES data points")
+            }
+
             val parts = code.split(WHITESPACE)
             if (parts.size < 3) {
                 throw IllegalArgumentException("Invalid Touchstone data row: '$code'")
@@ -112,46 +121,58 @@ object SweepFileParser {
                 throw IllegalArgumentException("Invalid numeric Touchstone row: '$code'")
             }
 
-            val freqHz = (freqVal * freqMultHz).roundToLong().coerceAtLeast(0L)
+            val scaledFreq = freqVal * freqMultHz
+            if (!scaledFreq.isFinite() || scaledFreq > MAX_FREQ_HZ) {
+                throw IllegalArgumentException("Touchstone frequency out of range: '$code'")
+            }
+            val freqHz = scaledFreq.roundToLong().coerceAtLeast(0L)
             val gamma = when (dataFormat) {
                 "RI" -> Complex(v1, v2)
                 "MA" -> Complex.fromPolar(v1, v2 * PI / 180.0)
-                "DB" -> Complex.fromPolar(10.0.pow(v1 / 20.0), v2 * PI / 180.0)
+                "DB" -> Complex.fromPolar(10.0.pow(v1.coerceIn(-200.0, 200.0) / 20.0), v2 * PI / 180.0)
                 else -> Complex(v1, v2)
             }
-            samples.add(s11PointFromGamma(frequencyHz = freqHz, gammaInput = gamma, z0 = z0))
+            val pt = s11PointFromGamma(frequencyHz = freqHz, gammaInput = gamma, z0 = z0) ?: continue
+            if (freqHz < prevFreqHz) isSorted = false
+            prevFreqHz = freqHz
+            samples.add(pt)
         }
 
         if (samples.isEmpty()) {
             throw IllegalArgumentException("No Touchstone S1P data points found")
         }
 
-        val sorted = samples.sortedBy { it.frequencyHz }
+        if (!isSorted) {
+            samples.sortBy { it.frequencyHz }
+        }
         return ImportedSweep.S11(
             sweep = S11SweepResult(
                 calibrated = true,
                 tempC = tempC,
                 supplyV = null,
-                startHz = sorted.first().frequencyHz,
-                stopHz = sorted.last().frequencyHz,
-                samples = sorted,
+                startHz = samples.first().frequencyHz,
+                stopHz = samples.last().frequencyHz,
+                samples = samples,
             ),
             formatLabel = "Touchstone .s1p ($dataFormat)",
         )
     }
 
     fun parseCsv(content: String): ImportedSweep {
-        val lines = stripBom(content)
+        val iterator = stripBom(content)
             .lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("!") }
-            .toList()
+            .iterator()
 
-        if (lines.size < 2) {
+        if (!iterator.hasNext()) {
+            throw IllegalArgumentException("CSV must contain a header and at least one data row")
+        }
+        val headerLine = iterator.next()
+        if (!iterator.hasNext()) {
             throw IllegalArgumentException("CSV must contain a header and at least one data row")
         }
 
-        val headerLine = lines.first()
         val delimiter = detectDelimiter(headerLine)
         val headers = headerLine.split(delimiter).map(::normalizeHeader)
 
@@ -177,14 +198,21 @@ object SweepFileParser {
 
         if (isS21) {
             val s21Samples = mutableListOf<S21Point>()
-            for (rowIdx in 1 until lines.size) {
-                val cols = lines[rowIdx].split(delimiter)
+            var prevFreqHz = Long.MIN_VALUE
+            var isSorted = true
+            while (iterator.hasNext()) {
+                if (s21Samples.size >= MAX_IMPORT_SAMPLES) {
+                    throw IllegalArgumentException("File exceeds maximum of $MAX_IMPORT_SAMPLES data points")
+                }
+                val cols = iterator.next().split(delimiter)
                 val freqVal = colDouble(cols, freqIdx) ?: continue
                 val s21DbRaw = colDouble(cols, s21DbIdx) ?: continue
                 if (freqVal < 0.0) continue
+                val scaledFreq = freqVal * freqMultHz
+                if (!scaledFreq.isFinite() || scaledFreq > MAX_FREQ_HZ) continue
 
-                val freqHz = (freqVal * freqMultHz).roundToLong().coerceAtLeast(0L)
-                val s21Db = max(s21DbRaw, MAX_LOSS_DB)
+                val freqHz = scaledFreq.roundToLong().coerceAtLeast(0L)
+                val s21Db = s21DbRaw.coerceIn(MAX_LOSS_DB, 200.0)
                 val mag = max(10.0.pow(s21Db / 20.0), 1e-6)
                 val phaseDeg = wrapPhase180(colDouble(cols, phaseIdx) ?: 0.0)
                 val s21Corr = Complex.fromPolar(mag, phaseDeg * PI / 180.0)
@@ -197,7 +225,9 @@ object SweepFileParser {
                     val z = Complex(DEFAULT_Z0, 0.0).scale(2.0) * ((Complex.ONE - s21Corr) / s21Corr)
                     z.re to z.im
                 }
+                if (!r.isFinite() || !x.isFinite()) continue
                 val zMag = colDouble(cols, zIdx) ?: hypot(r, x)
+                if (!zMag.isFinite()) continue
                 val rawI = colDouble(cols, rawIIdx) ?: s21Corr.re
                 val rawQ = colDouble(cols, rawQIdx) ?: s21Corr.im
                 val rawMag = hypot(rawI, rawQ)
@@ -207,6 +237,8 @@ object SweepFileParser {
                     phaseDeg
                 }
 
+                if (freqHz < prevFreqHz) isSorted = false
+                prevFreqHz = freqHz
                 s21Samples.add(
                     S21Point(
                         frequencyHz = freqHz,
@@ -226,15 +258,17 @@ object SweepFileParser {
             if (s21Samples.isEmpty()) {
                 throw IllegalArgumentException("No valid S21 rows found in CSV")
             }
-            val sorted = s21Samples.sortedBy { it.frequencyHz }
+            if (!isSorted) {
+                s21Samples.sortBy { it.frequencyHz }
+            }
             return ImportedSweep.S21(
                 sweep = S21SweepResult(
                     calibrated = true,
                     tempC = Double.NaN,
                     supplyV = null,
-                    startHz = sorted.first().frequencyHz,
-                    stopHz = sorted.last().frequencyHz,
-                    samples = sorted,
+                    startHz = s21Samples.first().frequencyHz,
+                    stopHz = s21Samples.last().frequencyHz,
+                    samples = s21Samples,
                 ),
                 formatLabel = "CSV S21",
             )
@@ -250,11 +284,18 @@ object SweepFileParser {
 
         val s11Samples = mutableListOf<S11Point>()
         val z0Complex = Complex(DEFAULT_Z0, 0.0)
-        for (rowIdx in 1 until lines.size) {
-            val cols = lines[rowIdx].split(delimiter)
+        var prevFreqHz = Long.MIN_VALUE
+        var isSorted = true
+        while (iterator.hasNext()) {
+            if (s11Samples.size >= MAX_IMPORT_SAMPLES) {
+                throw IllegalArgumentException("File exceeds maximum of $MAX_IMPORT_SAMPLES data points")
+            }
+            val cols = iterator.next().split(delimiter)
             val freqVal = colDouble(cols, freqIdx) ?: continue
             if (freqVal < 0.0) continue
-            val freqHz = (freqVal * freqMultHz).roundToLong().coerceAtLeast(0L)
+            val scaledFreq = freqVal * freqMultHz
+            if (!scaledFreq.isFinite() || scaledFreq > MAX_FREQ_HZ) continue
+            val freqHz = scaledFreq.roundToLong().coerceAtLeast(0L)
 
             val gRe = colDouble(cols, gammaReIdx)
             val gIm = colDouble(cols, gammaImIdx)
@@ -271,7 +312,7 @@ object SweepFileParser {
                     (z - z0Complex) / (z + z0Complex)
                 }
                 rlVal != null -> {
-                    val rlDbNeg = if (rlVal > 0.0) -rlVal else rlVal
+                    val rlDbNeg = (if (rlVal > 0.0) -rlVal else rlVal).coerceIn(-200.0, 200.0)
                     val mag = 10.0.pow(rlDbNeg / 20.0).coerceIn(0.0, 1.0)
                     val rad = (phaseVal ?: 0.0) * PI / 180.0
                     Complex.fromPolar(mag, rad)
@@ -286,30 +327,33 @@ object SweepFileParser {
 
             val rawI = colDouble(cols, rawIIdx)
             val rawQ = colDouble(cols, rawQIdx)
-            s11Samples.add(
-                s11PointFromGamma(
-                    frequencyHz = freqHz,
-                    gammaInput = gamma,
-                    z0 = DEFAULT_Z0,
-                    rawIOverride = rawI,
-                    rawQOverride = rawQ,
-                ),
-            )
+            val pt = s11PointFromGamma(
+                frequencyHz = freqHz,
+                gammaInput = gamma,
+                z0 = DEFAULT_Z0,
+                rawIOverride = rawI,
+                rawQOverride = rawQ,
+            ) ?: continue
+            if (freqHz < prevFreqHz) isSorted = false
+            prevFreqHz = freqHz
+            s11Samples.add(pt)
         }
 
         if (s11Samples.isEmpty()) {
             throw IllegalArgumentException("No valid S11 rows found in CSV")
         }
 
-        val sorted = s11Samples.sortedBy { it.frequencyHz }
+        if (!isSorted) {
+            s11Samples.sortBy { it.frequencyHz }
+        }
         return ImportedSweep.S11(
             sweep = S11SweepResult(
                 calibrated = true,
                 tempC = Double.NaN,
                 supplyV = null,
-                startHz = sorted.first().frequencyHz,
-                stopHz = sorted.last().frequencyHz,
-                samples = sorted,
+                startHz = s11Samples.first().frequencyHz,
+                stopHz = s11Samples.last().frequencyHz,
+                samples = s11Samples,
             ),
             formatLabel = "CSV S11",
         )
@@ -321,8 +365,10 @@ object SweepFileParser {
         z0: Double,
         rawIOverride: Double? = null,
         rawQOverride: Double? = null,
-    ): S11Point {
+    ): S11Point? {
+        if (!gammaInput.re.isFinite() || !gammaInput.im.isFinite()) return null
         val magRaw = gammaInput.abs()
+        if (!magRaw.isFinite()) return null
         val mag = min(magRaw, 1.0)
         val returnLossDb = max(20.0 * log10(max(mag, 1e-6)), MAX_LOSS_DB)
         val phaseDeg = wrapPhase180(gammaInput.argDeg())
@@ -332,6 +378,7 @@ object SweepFileParser {
         val r = max(z.re, 0.0)
         val x = z.im
         val zMag = hypot(r, x)
+        if (!r.isFinite() || !x.isFinite() || !zMag.isFinite()) return null
 
         val rawI = rawIOverride ?: gammaInput.re
         val rawQ = rawQOverride ?: gammaInput.im
@@ -384,7 +431,7 @@ object SweepFileParser {
         raw.trim()
             .trim('"')
             .lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9]+"), "_")
+            .replace(NON_ALNUM_REGEX, "_")
             .trim('_')
 
     private fun findAnyColumn(headers: List<String>, vararg candidates: String): Int? {

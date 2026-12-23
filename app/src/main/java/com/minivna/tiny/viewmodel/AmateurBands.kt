@@ -2,7 +2,7 @@ package com.minivna.tiny.viewmodel
 
 import com.minivna.tiny.dsp.AntennaCheckAnalysis
 import com.minivna.tiny.dsp.S11SweepResult
-import com.minivna.tiny.ui.format.RfFormatters
+import com.minivna.tiny.format.RfFormatters
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong

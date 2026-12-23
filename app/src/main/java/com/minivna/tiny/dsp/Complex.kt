@@ -1,6 +1,7 @@
 package com.minivna.tiny.dsp
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -26,19 +27,34 @@ data class Complex(val re: Double, val im: Double = 0.0) {
         )
 
     operator fun div(other: Complex): Complex {
-        val denom = other.re * other.re + other.im * other.im
-        if (denom < 1e-24) return ZERO
-        return Complex(
-            (re * other.re + im * other.im) / denom,
-            (im * other.re - re * other.im) / denom,
-        )
+        val scale = max(abs(other.re), abs(other.im))
+        if (!scale.isFinite() || scale == 0.0) return ZERO
+        val aRe: Double
+        val aIm: Double
+        val bRe: Double
+        val bIm: Double
+        if (scale > 1e150 || scale < 1e-150) {
+            aRe = re / scale
+            aIm = im / scale
+            bRe = other.re / scale
+            bIm = other.im / scale
+        } else {
+            aRe = re
+            aIm = im
+            bRe = other.re
+            bIm = other.im
+        }
+        val denom = bRe * bRe + bIm * bIm
+        if (denom < 1e-24 && scale >= 1e-150 && scale <= 1e150) return ZERO
+        if (!denom.isFinite() || denom == 0.0) return ZERO
+        val outRe = (aRe * bRe + aIm * bIm) / denom
+        val outIm = (aIm * bRe - aRe * bIm) / denom
+        return if (outRe.isFinite() && outIm.isFinite()) Complex(outRe, outIm) else ZERO
     }
 
     fun scale(s: Double): Complex = Complex(re * s, im * s)
 
     fun abs(): Double = hypot(re, im)
-
-    fun argRad(): Double = atan2(im, re)
 
     fun argDeg(): Double = atan2(im, re) * 180.0 / PI
 

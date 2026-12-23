@@ -1,6 +1,6 @@
 package com.minivna.tiny.dsp
 
-import com.minivna.tiny.ui.format.RfFormatters
+import com.minivna.tiny.format.RfFormatters
 
 enum class CalScopeMode(val label: String) {
     BLOCKS("Blocks"),
@@ -40,8 +40,6 @@ object CalibrationBlocks {
     )
 
     val ALL_IDS: Set<String> = ALL.map { it.id }.toSet()
-    val HF_TO_UHF_IDS: Set<String> = setOf("hf", "low_vhf", "vhf", "uhf")
-    val HF_ONLY_IDS: Set<String> = setOf("hf")
 
     fun findById(id: String): CalBlockDef? = ALL.firstOrNull { it.id == id }
 

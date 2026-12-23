@@ -1,14 +1,16 @@
 package com.minivna.tiny.client
 
-import com.minivna.tiny.dsp.TinyDsp
 import com.minivna.tiny.protocol.FirmwareInfo
+import com.minivna.tiny.protocol.RawSample
 import com.minivna.tiny.protocol.RawScanBlock
 import com.minivna.tiny.protocol.ScanMode
 import com.minivna.tiny.protocol.SupplyVoltageReading
 import com.minivna.tiny.protocol.TemperatureReading
 import com.minivna.tiny.protocol.TinyProtocol
 import com.minivna.tiny.transport.VnaTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -21,17 +23,6 @@ data class DeviceStatus(
     val voltageV: Double,
     val tempC: Double,
 )
-
-enum class RawRxMode {
-    LINE,
-    BINARY,
-}
-
-sealed interface RawCommandResult {
-    data class Line(val text: String) : RawCommandResult
-    data class Binary(val bytes: ByteArray) : RawCommandResult
-    data object None : RawCommandResult
-}
 
 /**
  * Mutex-serialized client for miniVNA Tiny over [VnaTransport] (USB OTG FTDI or Simulator).
@@ -83,7 +74,7 @@ class MiniVnaTinyClient(
     }
 
     /**
-     * Perform an S11 or S21 sweep with optional overscan averaging.
+     * Perform an S11 or S21 sweep with optional running overscan averaging.
      * Reads temperature and optional supply voltage before scanning, flushes RX before every command,
      * and sends post-scan RF park (`"7\r0\r0\r1\r0\r"` + 12-byte drain) when [parkAfterScan] is true.
      */
@@ -111,7 +102,9 @@ class MiniVnaTinyClient(
                 transport.write(TinyProtocol.buildAsciiCommand(TinyProtocol.cmdGetSupplyVoltage()))
                 val supBytes = transport.readExact(2, 3_000L)
                 TinyProtocol.decodeSupplyVoltage(supBytes).voltageV
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
                 null
             }
 
@@ -123,39 +116,78 @@ class MiniVnaTinyClient(
             val expectedBytes = nSamples * TinyProtocol.BYTES_PER_SAMPLE
             val timeoutMs = TinyProtocol.computeScanTimeoutMs(expectedBytes)
 
-            val blocks = ArrayList<RawScanBlock>(nOverscans)
-            for (pass in 0 until nOverscans) {
-                currentCoroutineContext().ensureActive()
-                transport.flushRx(20L)
-                transport.write(cmdBytes)
-                val rx = transport.readExact(expectedBytes, timeoutMs) { received, total ->
-                    val overall = ((pass.toDouble() + received.toDouble() / total.toDouble()) / nOverscans.toDouble()) * 100.0
-                    onProgress?.invoke(overall, pass + 1, nOverscans)
+            val freqs = LongArray(nSamples)
+            val sumP1 = DoubleArray(nSamples)
+            val sumP2 = DoubleArray(nSamples)
+            val sumP3 = DoubleArray(nSamples)
+            val sumP4 = DoubleArray(nSamples)
+            val sumI = DoubleArray(nSamples)
+            val sumQ = DoubleArray(nSamples)
+
+            try {
+                for (pass in 0 until nOverscans) {
+                    currentCoroutineContext().ensureActive()
+                    transport.flushRx(20L)
+                    transport.write(cmdBytes)
+                    val rx = transport.readExact(expectedBytes, timeoutMs) { received, total ->
+                        val overall = ((pass.toDouble() + received.toDouble() / total.toDouble()) / nOverscans.toDouble()) * 100.0
+                        onProgress?.invoke(overall, pass + 1, nOverscans)
+                    }
+                    val samples = TinyProtocol.decodeScanSamples(rx, startHz, stopHz, nSamples)
+                    for (idx in 0 until nSamples) {
+                        val s = samples[idx]
+                        if (pass == 0) freqs[idx] = s.frequencyHz
+                        sumP1[idx] += s.p1
+                        sumP2[idx] += s.p2
+                        sumP3[idx] += s.p3
+                        sumP4[idx] += s.p4
+                        sumI[idx] += s.i
+                        sumQ[idx] += s.q
+                    }
                 }
-                val samples = TinyProtocol.decodeScanSamples(rx, startHz, stopHz, nSamples)
-                blocks.add(
-                    RawScanBlock(
-                        mode = mode,
-                        startHz = startHz,
-                        stopHz = stopHz,
-                        numSamples = nSamples,
-                        overscans = 1,
-                        tempC = tempC,
-                        supplyV = supplyV,
-                        samples = samples,
-                        source = transport.kind,
-                    ),
+
+                if (parkAfterScan) {
+                    currentCoroutineContext().ensureActive()
+                    transport.flushRx(10L)
+                    transport.write(TinyProtocol.buildAsciiCommand(TinyProtocol.cmdGeneratorStop()))
+                    transport.readExact(TinyProtocol.BYTES_PER_SAMPLE, 3_000L)
+                }
+            } catch (ce: CancellationException) {
+                if (parkAfterScan && transport.isConnected) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching {
+                            transport.flushRx(30L)
+                            transport.write(TinyProtocol.buildAsciiCommand(TinyProtocol.cmdGeneratorStop()))
+                            transport.readExact(TinyProtocol.BYTES_PER_SAMPLE, 1_500L)
+                        }
+                    }
+                }
+                throw ce
+            }
+
+            val invN = 1.0 / nOverscans.toDouble()
+            val averagedSamples = List(nSamples) { idx ->
+                RawSample(
+                    frequencyHz = freqs[idx],
+                    p1 = sumP1[idx] * invN,
+                    p2 = sumP2[idx] * invN,
+                    p3 = sumP3[idx] * invN,
+                    p4 = sumP4[idx] * invN,
+                    i = sumI[idx] * invN,
+                    q = sumQ[idx] * invN,
                 )
             }
-
-            if (parkAfterScan) {
-                currentCoroutineContext().ensureActive()
-                transport.flushRx(10L)
-                transport.write(TinyProtocol.buildAsciiCommand(TinyProtocol.cmdGeneratorStop()))
-                transport.readExact(TinyProtocol.BYTES_PER_SAMPLE, 3_000L)
-            }
-
-            TinyDsp.averageRawBlocks(blocks)
+            RawScanBlock(
+                mode = mode,
+                startHz = startHz,
+                stopHz = stopHz,
+                numSamples = nSamples,
+                overscans = nOverscans,
+                tempC = tempC,
+                supplyV = supplyV,
+                samples = averagedSamples,
+                source = transport.kind,
+            )
         }
     }
 
@@ -173,31 +205,6 @@ class MiniVnaTinyClient(
             transport.flushRx(20L)
             transport.write(TinyProtocol.buildAsciiCommand(TinyProtocol.cmdGeneratorStop()))
             transport.readExact(TinyProtocol.BYTES_PER_SAMPLE, 5_000L)
-        }
-    }
-
-    suspend fun sendRawCommand(
-        lines: List<String>,
-        rxMode: RawRxMode = RawRxMode.BINARY,
-        expectedBytes: Int = 0,
-    ): RawCommandResult = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            transport.flushRx(25L)
-            transport.write(TinyProtocol.buildAsciiCommand(lines))
-            when (rxMode) {
-                RawRxMode.LINE -> RawCommandResult.Line(transport.readLine(5_000L))
-                RawRxMode.BINARY -> {
-                    if (expectedBytes > 0) {
-                        val bytes = transport.readExact(
-                            expectedBytes,
-                            TinyProtocol.computeScanTimeoutMs(expectedBytes),
-                        )
-                        RawCommandResult.Binary(bytes)
-                    } else {
-                        RawCommandResult.None
-                    }
-                }
-            }
         }
     }
 }

@@ -3,6 +3,7 @@ package com.minivna.tiny.transport
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
+import android.os.SystemClock
 import com.hoho.android.usbserial.driver.FtdiSerialDriver
 import com.hoho.android.usbserial.driver.ProbeTable
 import com.hoho.android.usbserial.driver.UsbSerialPort
@@ -10,6 +11,7 @@ import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.minivna.tiny.protocol.TinyProtocol
 import com.minivna.tiny.protocol.UnsafeCommandException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -39,7 +41,9 @@ class UsbOtgFtdiTransport(
     private val _logFlow = MutableSharedFlow<WireLogEntry>(extraBufferCapacity = 256)
     override val logFlow: SharedFlow<WireLogEntry> = _logFlow.asSharedFlow()
 
+    @Volatile
     private var usbConnection: UsbDeviceConnection? = null
+    @Volatile
     private var serialPort: UsbSerialPort? = null
     private val rxQueue = ArrayDeque<Byte>()
     private val queueLock = Any()
@@ -47,7 +51,6 @@ class UsbOtgFtdiTransport(
     private fun emitLog(dir: WireLogDir, bytes: Int, text: String, hex: String = "") {
         _logFlow.tryEmit(
             WireLogEntry(
-                timestampMs = System.currentTimeMillis(),
                 dir = dir,
                 bytes = bytes,
                 text = text,
@@ -93,6 +96,10 @@ class UsbOtgFtdiTransport(
                 serialPort = port
                 synchronized(queueLock) { rxQueue.clear() }
                 isConnected = true
+
+                // Post-open settle delay (200 ms) and initial RX drain guarded for safe cleanup on cancellation
+                delay(POST_OPEN_SETTLE_MS)
+                flushRx(30L)
             } catch (t: Throwable) {
                 runCatching { port.close() }
                 runCatching { connection.close() }
@@ -101,10 +108,6 @@ class UsbOtgFtdiTransport(
                 isConnected = false
                 throw t
             }
-
-            // Post-open settle delay (200 ms)
-            delay(POST_OPEN_SETTLE_MS)
-            flushRx(30L)
 
             val vid = device.vendorId.toString(16).padStart(4, '0')
             val pid = device.productId.toString(16).padStart(4, '0')
@@ -117,7 +120,7 @@ class UsbOtgFtdiTransport(
     }
 
     override suspend fun disconnect() {
-        withContext(Dispatchers.IO) {
+        withContext(NonCancellable + Dispatchers.IO) {
             val wasConnected = isConnected || serialPort != null || usbConnection != null
             isConnected = false
             runCatching { serialPort?.close() }
@@ -145,7 +148,7 @@ class UsbOtgFtdiTransport(
 
             val scratch = ByteArray(4096)
             val readTimeout = quietMs.coerceIn(10L, 50L).toInt()
-            for (cycle in 0 until 5) {
+            repeat(5) {
                 currentCoroutineContext().ensureActive()
                 val n = try {
                     port.read(scratch, readTimeout)
@@ -155,7 +158,7 @@ class UsbOtgFtdiTransport(
                 if (n > 0) {
                     dropped += n
                 } else {
-                    break
+                    return@repeat
                 }
             }
 
@@ -213,7 +216,7 @@ class UsbOtgFtdiTransport(
             val out = ByteArray(numBytes)
             var offset = 0
             var lastProgressBucket = -1
-            var deadline = System.currentTimeMillis() +
+            var deadline = SystemClock.elapsedRealtime() +
                 maxOf(timeoutMs, TinyProtocol.computeScanTimeoutMs(numBytes))
             val readBuf = ByteArray(READ_BUFFER_SIZE)
 
@@ -243,7 +246,7 @@ class UsbOtgFtdiTransport(
                     if (offset >= numBytes) break
                 }
 
-                val remainingMs = deadline - System.currentTimeMillis()
+                val remainingMs = deadline - SystemClock.elapsedRealtime()
                 if (remainingMs <= 0L) {
                     throw IOException("USB RX timeout after receiving $offset/$numBytes bytes")
                 }
@@ -262,7 +265,7 @@ class UsbOtgFtdiTransport(
                         }
                     }
                     // Refresh deadline on forward progress
-                    deadline = System.currentTimeMillis() +
+                    deadline = SystemClock.elapsedRealtime() +
                         maxOf(timeoutMs, TinyProtocol.computeScanTimeoutMs(numBytes - offset))
                     reportProgressIfNeeded()
                 }
@@ -285,10 +288,11 @@ class UsbOtgFtdiTransport(
         }
 
         return withContext(Dispatchers.IO) {
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
             val readBuf = ByteArray(512)
+            var result: String? = null
 
-            while (true) {
+            while (result == null) {
                 currentCoroutineContext().ensureActive()
 
                 val lineRaw = synchronized(queueLock) {
@@ -319,25 +323,24 @@ class UsbOtgFtdiTransport(
                         text = text,
                         hex = TinyProtocol.toHexPreview(lineRaw),
                     )
-                    return@withContext text
-                }
-
-                val remainingMs = deadline - System.currentTimeMillis()
-                if (remainingMs <= 0L) {
-                    throw IOException("Timeout waiting for ASCII line response")
-                }
-                val chunkTimeout = minOf(READ_CHUNK_TIMEOUT_MS, remainingMs).toInt().coerceAtLeast(10)
-                val readCount = port.read(readBuf, chunkTimeout)
-                if (readCount > 0) {
-                    synchronized(queueLock) {
-                        for (idx in 0 until readCount) {
-                            rxQueue.addLast(readBuf[idx])
+                    result = text
+                } else {
+                    val remainingMs = deadline - SystemClock.elapsedRealtime()
+                    if (remainingMs <= 0L) {
+                        throw IOException("Timeout waiting for ASCII line response")
+                    }
+                    val chunkTimeout = minOf(READ_CHUNK_TIMEOUT_MS, remainingMs).toInt().coerceAtLeast(10)
+                    val readCount = port.read(readBuf, chunkTimeout)
+                    if (readCount > 0) {
+                        synchronized(queueLock) {
+                            for (idx in 0 until readCount) {
+                                rxQueue.addLast(readBuf[idx])
+                            }
                         }
                     }
                 }
             }
-            @Suppress("UNREACHABLE_CODE")
-            ""
+            result
         }
     }
 

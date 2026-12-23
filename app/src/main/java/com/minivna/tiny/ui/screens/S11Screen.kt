@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +51,7 @@ import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.S11Point
 import com.minivna.tiny.dsp.S11SweepResult
 import com.minivna.tiny.dsp.TinyDsp
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.protocol.ScanMode
 import com.minivna.tiny.ui.charts.AxisSide
 import com.minivna.tiny.ui.charts.CartesianChart
@@ -60,12 +62,12 @@ import com.minivna.tiny.ui.charts.ResonanceAnnotation
 import com.minivna.tiny.ui.charts.SmithChart
 import com.minivna.tiny.ui.components.BadgeTone
 import com.minivna.tiny.ui.components.CompactCheckboxRow
+import com.minivna.tiny.ui.components.CompactIconActionButton
 import com.minivna.tiny.ui.components.MarkerDisplayEntry
 import com.minivna.tiny.ui.components.MarkerMetricSegment
 import com.minivna.tiny.ui.components.MultiMarkerBar
 import com.minivna.tiny.ui.components.SweepConfigDialog
 import com.minivna.tiny.ui.components.ViewModeToggle
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaButtonShape
 import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
@@ -125,7 +127,6 @@ fun S11Screen(
     onStartContinuous: () -> Unit,
     onStopSweep: () -> Unit,
     onToggleTrackMinSwr: () -> Unit,
-    onToggleCompare: () -> Unit = {},
     onSelectViewMode: (PlotViewMode) -> Unit,
     onSelectMarker: (Int) -> Unit,
     onMoveMarker: (Int, Int) -> Unit,
@@ -136,16 +137,15 @@ fun S11Screen(
     onCycleOhmScale: () -> Unit,
     onToggleResonances: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleCompare: () -> Unit = {},
 ) {
     val colors = VnaTheme.colors
     val sweep = state.s11Sweep
     val activeViewMode = if (isLandscape) state.s11LandscapeViewMode else state.s11PortraitViewMode
     var showConfigDialog by remember { mutableStateOf(false) }
 
-    val chartBuild = remember(
+    val liveChartBuild = remember(
         sweep,
-        state.s11PreviousSweep,
-        state.s11ShowCompare,
         state.s11ActiveTraces,
         state.s11SwrScaleMode,
         state.s11DbScaleMode,
@@ -159,13 +159,29 @@ fun S11Screen(
             dbScaleMode = state.s11DbScaleMode,
             ohmScaleMode = state.s11OhmScaleMode,
             colors = colors,
-            previousSweep = state.s11PreviousSweep,
-            showCompare = state.s11ShowCompare,
+            previousSweep = null,
+            showCompare = false,
         )
     }
-    val chartData = chartBuild?.data
-    val leftKeys = chartBuild?.leftKeys.orEmpty()
-    val rightKeys = chartBuild?.rightKeys.orEmpty()
+    val refSeries = remember(
+        state.s11PreviousSweep,
+        state.s11ShowCompare,
+        state.s11ActiveTraces,
+        colors,
+    ) {
+        if (state.s11ShowCompare) {
+            buildS11ReferenceSeries(state.s11PreviousSweep, state.s11ActiveTraces, colors)
+        } else {
+            emptyList()
+        }
+    }
+    val chartData = remember(liveChartBuild, refSeries) {
+        liveChartBuild?.data?.let { d ->
+            if (refSeries.isEmpty()) d else d.copy(series = d.series + refSeries)
+        }
+    }
+    val leftKeys = liveChartBuild?.leftKeys.orEmpty()
+    val rightKeys = liveChartBuild?.rightKeys.orEmpty()
     val isRightPureOhm = rightKeys.isNotEmpty() && rightKeys.all { it in S11_IMPEDANCE_TRACES }
 
     val leftAxisScaleBadge = when {
@@ -212,7 +228,6 @@ fun S11Screen(
             .map { (id, idx) ->
                 val color = colors.markerColor(id)
                 val pt = samples.getOrNull(idx)
-                val summary = formatS11SelectedValues(pt, state.s11ActiveTraces)
                 Triple(
                     ChartMarker(
                         id = id,
@@ -224,7 +239,7 @@ fun S11Screen(
                     MarkerDisplayEntry(
                         id = id,
                         color = color,
-                        summaryText = if (pt != null) "${RfFormatters.formatFreqCompact(pt.frequencyHz)} $summary" else "—",
+                        summaryText = "—",
                         segments = formatS11SelectedSegments(pt, state.s11ActiveTraces, colors),
                         isTrackingMinSwr = id == state.s11MinSwrMarkerId,
                     ),
@@ -608,38 +623,6 @@ fun S11Screen(
 }
 
 @Composable
-internal fun CompactIconActionButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    enabled: Boolean,
-    containerColor: Color,
-    contentColor: Color,
-    borderColor: Color? = null,
-    onClick: () -> Unit,
-) {
-    val bg = if (enabled) containerColor else containerColor.copy(alpha = 0.35f)
-    val fg = if (enabled) contentColor else contentColor.copy(alpha = 0.5f)
-    Surface(
-        color = bg,
-        shape = RoundedCornerShape(7.dp),
-        border = borderColor?.let { BorderStroke(1.2.dp, if (enabled) it else it.copy(alpha = 0.35f)) },
-        modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .clickable(enabled = enabled) { onClick() },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = fg,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
 internal fun TraceChip(
     label: String,
     traceColor: Color,
@@ -650,7 +633,7 @@ internal fun TraceChip(
     val colors = VnaTheme.colors
     Surface(
         modifier = modifier
-            .height(26.dp)
+            .heightIn(min = 34.dp)
             .clip(RoundedCornerShape(6.dp))
             .clickable { onClick() },
         color = if (selected) traceColor.copy(alpha = 0.18f) else colors.surfaceVariant,
@@ -763,38 +746,45 @@ internal fun buildS11ChartData(
                 (useOhmScale && ohmScaleMode != ImpedanceScaleMode.AUTO),
         )
     }
-    val refSeries = if (showCompare && previousSweep != null && previousSweep.samples.isNotEmpty()) {
-        val prevFreqs = previousSweep.samples.map { it.frequencyHz }
-        ordered.map { key ->
-            val side = axisMap[key] ?: AxisSide.RIGHT
-            val values = previousSweep.samples.map { s ->
-                when (key) {
-                    S11TraceKey.RETURN_LOSS -> s.returnLossDb
-                    S11TraceKey.SWR -> s.swr
-                    S11TraceKey.PHASE -> s.phaseDeg
-                    S11TraceKey.Z_MAG -> s.zMag
-                    S11TraceKey.R -> s.r
-                    S11TraceKey.X -> s.x
-                    S11TraceKey.RAW_MAG -> s.rawMag
-                }
-            }
-            ChartSeries(
-                label = "Prev ${key.shortLabel}",
-                color = colors.traceCompare.copy(alpha = 0.72f),
-                axis = side,
-                values = values,
-                isReference = true,
-                frequenciesHz = prevFreqs,
-            )
-        }
-    } else {
-        emptyList()
-    }
+    val refSeries = if (showCompare) buildS11ReferenceSeries(previousSweep, activeTraces, colors) else emptyList()
     return S11ChartBuild(
         data = CartesianChartData(frequenciesHz = freqs, series = liveSeries + refSeries),
         leftKeys = leftKeys,
         rightKeys = rightKeys,
     )
+}
+
+private fun buildS11ReferenceSeries(
+    previousSweep: S11SweepResult?,
+    activeTraces: Set<S11TraceKey>,
+    colors: VnaColorPalette,
+): List<ChartSeries> {
+    if (previousSweep == null || previousSweep.samples.isEmpty() || activeTraces.isEmpty()) return emptyList()
+    val ordered = S11TraceKey.entries.filter { it in activeTraces }
+    val axisMap = assignS11Axes(activeTraces)
+    val prevFreqs = previousSweep.samples.map { it.frequencyHz }
+    return ordered.map { key ->
+        val side = axisMap[key] ?: AxisSide.RIGHT
+        val values = previousSweep.samples.map { s ->
+            when (key) {
+                S11TraceKey.RETURN_LOSS -> s.returnLossDb
+                S11TraceKey.SWR -> s.swr
+                S11TraceKey.PHASE -> s.phaseDeg
+                S11TraceKey.Z_MAG -> s.zMag
+                S11TraceKey.R -> s.r
+                S11TraceKey.X -> s.x
+                S11TraceKey.RAW_MAG -> s.rawMag
+            }
+        }
+        ChartSeries(
+            label = "Prev ${key.shortLabel}",
+            color = colors.traceCompare.copy(alpha = 0.72f),
+            axis = side,
+            values = values,
+            isReference = true,
+            frequenciesHz = prevFreqs,
+        )
+    }
 }
 
 fun formatS11SelectedSegments(
@@ -845,13 +835,6 @@ fun formatS11SelectedValues(pt: S11Point?, activeTraces: Set<S11TraceKey>): Stri
         if (S11TraceKey.RAW_MAG in activeTraces) add("Raw$hs${RfFormatters.formatEng(pt.rawMag)}")
     }
     return parts.joinToString(" ")
-}
-
-fun formatS11MarkerLine(label: String, s: S11Point?): String {
-    if (s == null) return "$label: —"
-    val xSign = if (s.x >= 0.0) "+" else ""
-    return "$label: ${RfFormatters.formatFreq(s.frequencyHz)} | RL ${RfFormatters.formatFixed(s.returnLossDb, 2)} dB | " +
-        "SWR ${RfFormatters.formatSwr(s.swr)} | Z=${RfFormatters.formatFixed(s.r, 1)}$xSign${RfFormatters.formatFixed(s.x, 1)}j Ω"
 }
 
 private fun buildPreviewS11State(

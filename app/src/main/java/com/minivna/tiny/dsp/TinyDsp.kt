@@ -3,6 +3,7 @@ package com.minivna.tiny.dsp
 import com.minivna.tiny.protocol.RawSample
 import com.minivna.tiny.protocol.RawScanBlock
 import com.minivna.tiny.protocol.TinyProtocol
+import java.util.Formatter
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -83,30 +84,43 @@ data class S11Calibration(
     val source: String = "unknown",
     val segments: List<S11CalSegment> = emptyList(),
 ) {
-    fun effectiveSegments(): List<S11CalSegment> = when {
-        segments.isNotEmpty() -> segments.sortedBy { it.startHz }
-        (rawStandards != null && rawStandards.freqs.isNotEmpty()) || points.isNotEmpty() -> listOf(
-            S11CalSegment(
-                blockId = null,
-                calTempC = calTempC,
-                startHz = startHz,
-                stopHz = stopHz,
-                numSamples = numSamples,
-                points = points,
-                rawStandards = rawStandards,
-                source = source,
-            ),
-        )
-        else -> emptyList()
+    private val cachedOrderedSegments: List<S11CalSegment> by lazy {
+        when {
+            segments.isNotEmpty() -> segments
+                .filter { (it.rawStandards != null && it.rawStandards.freqs.isNotEmpty()) || it.points.isNotEmpty() }
+                .map { seg ->
+                    if (seg.startHz <= seg.stopHz) seg else seg.copy(startHz = seg.stopHz, stopHz = seg.startHz)
+                }
+                .sortedBy { it.startHz }
+            (rawStandards != null && rawStandards.freqs.isNotEmpty()) || points.isNotEmpty() -> {
+                val lo = minOf(startHz, stopHz)
+                val hi = maxOf(startHz, stopHz)
+                listOf(
+                    S11CalSegment(
+                        blockId = null,
+                        calTempC = calTempC,
+                        startHz = lo,
+                        stopHz = hi,
+                        numSamples = numSamples,
+                        points = points,
+                        rawStandards = rawStandards,
+                        source = source,
+                    ),
+                )
+            }
+            else -> emptyList()
+        }
     }
 
-    fun calibratedBlockIds(): List<String> = effectiveSegments().mapNotNull { it.blockId }
+    fun effectiveSegments(): List<S11CalSegment> = cachedOrderedSegments
+
+    fun calibratedBlockIds(): List<String> = cachedOrderedSegments.mapNotNull { it.blockId }
 
     fun coversRange(startHz: Long, stopHz: Long): Boolean =
-        CalibrationBlocks.coversRange(effectiveSegments().map { it.startHz to it.stopHz }, startHz, stopHz)
+        CalibrationBlocks.coversRange(cachedOrderedSegments.map { it.startHz to it.stopHz }, startHz, stopHz)
 
     fun findSegmentForFrequency(freqHz: Long): S11CalSegment? =
-        effectiveSegments().firstOrNull { freqHz in it.startHz..it.stopHz }
+        cachedOrderedSegments.firstOrNull { freqHz in it.startHz..it.stopHz }
 }
 
 data class S21ErrorTerms(
@@ -140,29 +154,42 @@ data class S21Calibration(
     val source: String = "unknown",
     val segments: List<S21CalSegment> = emptyList(),
 ) {
-    fun effectiveSegments(): List<S21CalSegment> = when {
-        segments.isNotEmpty() -> segments.sortedBy { it.startHz }
-        points.isNotEmpty() -> listOf(
-            S21CalSegment(
-                blockId = null,
-                calTempC = calTempC,
-                startHz = startHz,
-                stopHz = stopHz,
-                numSamples = numSamples,
-                points = points,
-                source = source,
-            ),
-        )
-        else -> emptyList()
+    private val cachedOrderedSegments: List<S21CalSegment> by lazy {
+        when {
+            segments.isNotEmpty() -> segments
+                .filter { it.points.isNotEmpty() }
+                .map { seg ->
+                    if (seg.startHz <= seg.stopHz) seg else seg.copy(startHz = seg.stopHz, stopHz = seg.startHz)
+                }
+                .sortedBy { it.startHz }
+            points.isNotEmpty() -> {
+                val lo = minOf(startHz, stopHz)
+                val hi = maxOf(startHz, stopHz)
+                listOf(
+                    S21CalSegment(
+                        blockId = null,
+                        calTempC = calTempC,
+                        startHz = lo,
+                        stopHz = hi,
+                        numSamples = numSamples,
+                        points = points,
+                        source = source,
+                    ),
+                )
+            }
+            else -> emptyList()
+        }
     }
 
-    fun calibratedBlockIds(): List<String> = effectiveSegments().mapNotNull { it.blockId }
+    fun effectiveSegments(): List<S21CalSegment> = cachedOrderedSegments
+
+    fun calibratedBlockIds(): List<String> = cachedOrderedSegments.mapNotNull { it.blockId }
 
     fun coversRange(startHz: Long, stopHz: Long): Boolean =
-        CalibrationBlocks.coversRange(effectiveSegments().map { it.startHz to it.stopHz }, startHz, stopHz)
+        CalibrationBlocks.coversRange(cachedOrderedSegments.map { it.startHz to it.stopHz }, startHz, stopHz)
 
     fun findSegmentForFrequency(freqHz: Long): S21CalSegment? =
-        effectiveSegments().firstOrNull { freqHz in it.startHz..it.stopHz }
+        cachedOrderedSegments.firstOrNull { freqHz in it.startHz..it.stopHz }
 }
 
 data class S11Point(
@@ -444,8 +471,8 @@ object TinyDsp {
     }
 
     /**
-     * Suppress oscillator switch-point spikes at 1.045 GHz and 1.525 GHz.
-     * Matches `VNASampleBlockHelper.removeSwitchPoints()`.
+     * Suppress oscillator switch-point spikes at 1.045 GHz and 1.525 GHz by replacing
+     * the sample immediately after each crossing with the preceding sample's I/Q values.
      */
     fun suppressSwitchPoints(
         samples: List<RawSample>,
@@ -467,6 +494,9 @@ object TinyDsp {
     }
 
     fun preprocessRawSamples(samples: List<RawSample>, cfg: DspConfig = DspConfig()): List<RawSample> {
+        if (cfg.filterMode == FilterMode.NONE) {
+            return if (cfg.peakSuppression) suppressSwitchPoints(samples) else samples.toList()
+        }
         val filtered = applyFirFilter(samples, cfg.filterMode)
         return if (cfg.peakSuppression) suppressSwitchPoints(filtered) else filtered
     }
@@ -483,13 +513,27 @@ object TinyDsp {
         if (!cfg.enableTempIqComp) {
             return Complex(i, q)
         }
+        val rad = cfg.phaseCorrectionDeg * PI / 180.0
+        val cosP = cos(rad)
+        val sinP = sin(rad)
+        return applyTempAndIqCompensationPrecomputed(i, q, tempC, cfg, cosP, sinP)
+    }
+
+    private fun applyTempAndIqCompensationPrecomputed(
+        i: Double,
+        q: Double,
+        tempC: Double,
+        cfg: DspConfig,
+        cosP: Double,
+        sinP: Double,
+    ): Complex {
+        if (!cfg.enableTempIqComp) {
+            return Complex(i, q)
+        }
         val t = if (tempC.isFinite()) tempC else cfg.tempRefC
         val tcf = 1.0 - (cfg.tempRefC - t) * cfg.tempCorrection
         val iTemp = i * tcf
         val qTemp = q * tcf
-        val rad = cfg.phaseCorrectionDeg * PI / 180.0
-        val cosP = cos(rad)
-        val sinP = sin(rad)
         val denom = if (abs(cosP) < 1e-12) 1e-12 else cosP
         val qCorr = (qTemp * cfg.gainCorrection - iTemp * sinP) / denom
         return Complex(iTemp, qCorr)
@@ -585,6 +629,15 @@ object TinyDsp {
         return if (count == 0) fallback else sum / count
     }
 
+    private fun ensureAscendingByFreq(samples: List<RawSample>): List<RawSample> {
+        for (i in 1 until samples.size) {
+            if (samples[i].frequencyHz < samples[i - 1].frequencyHz) {
+                return samples.sortedBy { it.frequencyHz }
+            }
+        }
+        return samples
+    }
+
     /**
      * Build S11 SOL calibration table from Open, Short, Load raw scan blocks.
      */
@@ -596,10 +649,10 @@ object TinyDsp {
         standards: SolStandards = SolStandards(),
     ): S11Calibration {
         val calTempC = meanFinite(listOf(openBlock.tempC, shortBlock.tempC, loadBlock.tempC), cfg.tempRefC)
-        val openProc = preprocessRawSamples(openBlock.samples, cfg)
+        val openProc = preprocessRawSamples(ensureAscendingByFreq(openBlock.samples), cfg)
         val freqs = openProc.map { it.frequencyHz }
-        val shortProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(shortBlock.samples, cfg), freqs)
-        val loadProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(loadBlock.samples, cfg), freqs)
+        val shortProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(ensureAscendingByFreq(shortBlock.samples), cfg), freqs)
+        val loadProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(ensureAscendingByFreq(loadBlock.samples), cfg), freqs)
 
         val points = ArrayList<S11ErrorTerms>(freqs.size)
         val m1List = ArrayList<Complex>(freqs.size)
@@ -648,9 +701,9 @@ object TinyDsp {
         cfg: DspConfig = DspConfig(),
     ): S21Calibration {
         val calTempC = meanFinite(listOf(openBlock.tempC, loopBlock.tempC), cfg.tempRefC)
-        val openProc = preprocessRawSamples(openBlock.samples, cfg)
+        val openProc = preprocessRawSamples(ensureAscendingByFreq(openBlock.samples), cfg)
         val freqs = openProc.map { it.frequencyHz }
-        val loopProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(loopBlock.samples, cfg), freqs)
+        val loopProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(ensureAscendingByFreq(loopBlock.samples), cfg), freqs)
 
         val points = List(freqs.size) { idx ->
             val mOpen = applyTempAndIqCompensation(openProc[idx], calTempC, cfg)
@@ -867,32 +920,65 @@ object TinyDsp {
         val z0 = cfg.z0
         val sweepMinHz = proc.minOfOrNull { it.frequencyHz } ?: rawBlock.startHz
         val sweepMaxHz = proc.maxOfOrNull { it.frequencyHz } ?: rawBlock.stopHz
-        val calibrated = s11Cal != null && proc.isNotEmpty() && s11Cal.coversRange(sweepMinHz, sweepMaxHz)
+        val orderedSegments = s11Cal?.effectiveSegments().orEmpty()
+        var calibrated = s11Cal != null && proc.isNotEmpty() && orderedSegments.isNotEmpty() && s11Cal.coversRange(sweepMinHz, sweepMaxHz)
+        val rad = cfg.phaseCorrectionDeg * PI / 180.0
+        val cosP = cos(rad)
+        val sinP = sin(rad)
+        var segIdx = 0
+
+        fun findS11SegmentFast(freqHz: Long): S11CalSegment? {
+            if (orderedSegments.isEmpty()) return null
+            if (segIdx in orderedSegments.indices && freqHz in orderedSegments[segIdx].startHz..orderedSegments[segIdx].stopHz) {
+                return orderedSegments[segIdx]
+            }
+            var idx = segIdx + 1
+            while (idx < orderedSegments.size) {
+                val seg = orderedSegments[idx]
+                if (freqHz in seg.startHz..seg.stopHz) {
+                    segIdx = idx
+                    return seg
+                }
+                if (freqHz < seg.startHz) break
+                idx++
+            }
+            for (i in orderedSegments.indices) {
+                val seg = orderedSegments[i]
+                if (freqHz in seg.startHz..seg.stopHz) {
+                    segIdx = i
+                    return seg
+                }
+            }
+            return null
+        }
 
         // Uncalibrated reference: 95th percentile of raw |I+jQ| so single glitch spikes do not crush proxy SWR
         var uncalRefMag = 1.0
         if (!calibrated && proc.isNotEmpty()) {
-            val mags = proc.map { hypot(it.i, it.q) }.sorted()
+            val mags = DoubleArray(proc.size) { hypot(proc[it].i, proc[it].q) }
+            mags.sort()
             val p95 = mags[min(mags.size - 1, floor(0.95 * (mags.size - 1)).toInt())]
             uncalRefMag = if (p95 > 0.0) p95 else 1.0
         }
 
         val samples = proc.map { rawSample ->
-            val mDut = applyTempAndIqCompensation(rawSample, measTempC, cfg)
+            val mDut = applyTempAndIqCompensationPrecomputed(rawSample.i, rawSample.q, measTempC, cfg, cosP, sinP)
             val rawMag = hypot(rawSample.i, rawSample.q)
             val rawPhaseDeg = atan2(rawSample.q, rawSample.i) * 180.0 / PI
 
-            if (calibrated) {
-                val seg = s11Cal.findSegmentForFrequency(rawSample.frequencyHz)!!
+            val seg = if (calibrated) findS11SegmentFast(rawSample.frequencyHz) else null
+            val calPt = seg?.let { s ->
+                if (s.rawStandards != null && s.rawStandards.freqs.isNotEmpty()) {
+                    interpolateAndSolveS11RawStandards(s.rawStandards, rawSample.frequencyHz)
+                } else {
+                    interpolateS11CalibrationPoint(s.points, rawSample.frequencyHz)
+                }
+            }
+            if (calibrated && seg != null && calPt != null) {
                 val segIfPhaseOffsetDeg = if (cfg.enableTempIqComp) {
                     (seg.calTempC - measTempC) * cfg.ifPhaseCorrectionDegPerC
                 } else {
                     0.0
-                }
-                val calPt = if (seg.rawStandards != null && seg.rawStandards.freqs.isNotEmpty()) {
-                    interpolateAndSolveS11RawStandards(seg.rawStandards, rawSample.frequencyHz)!!
-                } else {
-                    interpolateS11CalibrationPoint(seg.points, rawSample.frequencyHz)!!
                 }
                 val gamma = (mDut - calPt.e00) / ((mDut * calPt.e11) - calPt.deltaE)
                 val magRaw = gamma.abs()
@@ -924,6 +1010,7 @@ object TinyDsp {
                     zMag = zMag,
                 )
             } else {
+                calibrated = false
                 val normMag = min((rawMag / uncalRefMag) * 0.85, 0.90)
                 val returnLossDb = max(20.0 * log10(max(rawMag, 1e-6) / ADC_FULL_SCALE), cfg.maxLossDb)
                 val phaseDeg = wrapPhase180(rawPhaseDeg)
@@ -977,21 +1064,51 @@ object TinyDsp {
         val z0 = cfg.z0
         val sweepMinHz = proc.minOfOrNull { it.frequencyHz } ?: rawBlock.startHz
         val sweepMaxHz = proc.maxOfOrNull { it.frequencyHz } ?: rawBlock.stopHz
-        val calibrated = s21Cal != null && proc.isNotEmpty() && s21Cal.coversRange(sweepMinHz, sweepMaxHz)
+        val orderedSegments = s21Cal?.effectiveSegments().orEmpty()
+        var calibrated = s21Cal != null && proc.isNotEmpty() && orderedSegments.isNotEmpty() && s21Cal.coversRange(sweepMinHz, sweepMaxHz)
+        val rad = cfg.phaseCorrectionDeg * PI / 180.0
+        val cosP = cos(rad)
+        val sinP = sin(rad)
+        var segIdx = 0
+
+        fun findS21SegmentFast(freqHz: Long): S21CalSegment? {
+            if (orderedSegments.isEmpty()) return null
+            if (segIdx in orderedSegments.indices && freqHz in orderedSegments[segIdx].startHz..orderedSegments[segIdx].stopHz) {
+                return orderedSegments[segIdx]
+            }
+            var idx = segIdx + 1
+            while (idx < orderedSegments.size) {
+                val seg = orderedSegments[idx]
+                if (freqHz in seg.startHz..seg.stopHz) {
+                    segIdx = idx
+                    return seg
+                }
+                if (freqHz < seg.startHz) break
+                idx++
+            }
+            for (i in orderedSegments.indices) {
+                val seg = orderedSegments[i]
+                if (freqHz in seg.startHz..seg.stopHz) {
+                    segIdx = i
+                    return seg
+                }
+            }
+            return null
+        }
 
         val samples = proc.map { rawSample ->
-            val mDut = applyTempAndIqCompensation(rawSample, measTempC, cfg)
+            val mDut = applyTempAndIqCompensationPrecomputed(rawSample.i, rawSample.q, measTempC, cfg, cosP, sinP)
             val rawMag = hypot(rawSample.i, rawSample.q)
             val rawPhaseDeg = atan2(rawSample.q, rawSample.i) * 180.0 / PI
 
-            if (calibrated) {
-                val seg = s21Cal.findSegmentForFrequency(rawSample.frequencyHz)!!
+            val seg = if (calibrated) findS21SegmentFast(rawSample.frequencyHz) else null
+            val calPt = seg?.let { interpolateS21CalibrationPoint(it.points, rawSample.frequencyHz) }
+            if (calibrated && seg != null && calPt != null) {
                 val segIfPhaseOffsetDeg = if (cfg.enableTempIqComp) {
                     (seg.calTempC - measTempC) * cfg.ifPhaseCorrectionDegPerC
                 } else {
                     0.0
                 }
-                val calPt = interpolateS21CalibrationPoint(seg.points, rawSample.frequencyHz)!!
                 val s21 = (mDut - calPt.eIso) / calPt.eThru
                 val mag = s21.abs()
                 val transmissionLossDb = max(20.0 * log10(max(mag, 1e-6)), cfg.maxLossDb)
@@ -1020,6 +1137,7 @@ object TinyDsp {
                     zMag = zMag,
                 )
             } else {
+                calibrated = false
                 val mag = max(rawMag / ADC_FULL_SCALE, 1e-6)
                 val transmissionLossDb = max(20.0 * log10(mag), cfg.maxLossDb)
                 S21Point(
@@ -1060,13 +1178,20 @@ object TinyDsp {
         baseCfg: DspConfig = DspConfig(),
         standards: SolStandards = SolStandards(),
     ): IqAutoCalResult {
-        val dutProc = preprocessRawSamples(autoCalRawBlock.samples, baseCfg)
+        val dutProc = preprocessRawSamples(ensureAscendingByFreq(autoCalRawBlock.samples), baseCfg)
         val n = dutProc.size
+        require(n > 0) { "I/Q auto-calibration scan has no samples" }
+        require(openBlock.samples.isNotEmpty() && shortBlock.samples.isNotEmpty() && loadBlock.samples.isNotEmpty()) {
+            "S11 SOL calibration blocks must be non-empty for I/Q auto-calibration"
+        }
         val freqs = dutProc.map { it.frequencyHz }
 
-        val openProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(openBlock.samples, baseCfg), freqs)
-        val shortProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(shortBlock.samples, baseCfg), freqs)
-        val loadProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(loadBlock.samples, baseCfg), freqs)
+        val openProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(ensureAscendingByFreq(openBlock.samples), baseCfg), freqs)
+        val shortProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(ensureAscendingByFreq(shortBlock.samples), baseCfg), freqs)
+        val loadProc = interpolateRawSamplesToFrequencies(preprocessRawSamples(ensureAscendingByFreq(loadBlock.samples), baseCfg), freqs)
+        require(openProc.size == n && shortProc.size == n && loadProc.size == n) {
+            "Interpolated SOL standard lengths do not match auto-cal scan"
+        }
 
         val calTempC = meanFinite(listOf(openBlock.tempC, shortBlock.tempC, loadBlock.tempC), baseCfg.tempRefC)
         val measTempC = if (autoCalRawBlock.tempC.isFinite()) autoCalRawBlock.tempC else baseCfg.tempRefC
@@ -1118,6 +1243,7 @@ object TinyDsp {
             while (gain <= 2.0001) {
                 var minMag = Double.POSITIVE_INFINITY
                 var maxMag = 0.0
+                var validCount = 0
 
                 for (k in 0 until n) {
                     val m1r = oI[k]
@@ -1174,13 +1300,15 @@ object TinyDsp {
                     val gr = (grNumR * grDenR + grNumI * grDenI) / grDen2
                     val gi = (grNumI * grDenR - grNumR * grDenI) / grDen2
                     val mag = hypot(gr, gi)
+                    if (!mag.isFinite()) continue
+                    validCount++
 
                     if (mag < minMag) minMag = mag
                     if (mag > maxMag) maxMag = mag
                 }
 
                 val diff = maxMag - minMag
-                if (diff < bestDiff) {
+                if (validCount > 0 && diff.isFinite() && diff < bestDiff) {
                     bestDiff = diff
                     bestGain = String.format(Locale.US, "%.4f", gain).toDouble()
                     bestPhase = String.format(Locale.US, "%.2f", phase).toDouble()
@@ -1188,6 +1316,10 @@ object TinyDsp {
                 gain += 0.03
             }
             phase += 0.2
+        }
+
+        if (!bestDiff.isFinite()) {
+            throw IllegalStateException("I/Q auto-calibration could not converge (degenerate standards or scan)")
         }
 
         return IqAutoCalResult(
@@ -1198,15 +1330,15 @@ object TinyDsp {
     }
 
     /**
-     * Single-point series and parallel RLC extraction (`VNAMarkerMathHelper`).
+     * Single-point series and parallel RLC equivalent circuit extraction from complex impedance.
      */
     fun analyzeRlcAtPoint(sample: S11Point): RlcPointAnalysis {
         val omega = 2.0 * PI * sample.frequencyHz.toDouble()
         val rs = sample.r
         val xs = sample.x
         val zMag = sample.zMag
-        val lsH = if (xs > 0.0) xs / omega else null
-        val csF = if (xs < 0.0) -1.0 / (omega * xs) else null
+        val lsH = if (omega > 0.0 && xs > 1e-9) xs / omega else null
+        val csF = if (omega > 0.0 && xs < -1e-9) -1.0 / (omega * xs) else null
         val qComponent = if (rs > 1e-6) abs(xs) / rs else null
         val rp = if (rs > 1e-6) rs * (1.0 + (xs / rs) * (xs / rs)) else null
         val xp = if (rp != null && abs(xs) > 1e-6) (rp * rs) / xs else null
@@ -1322,7 +1454,7 @@ object TinyDsp {
                 else -> samples.firstOrNull { it.x > 5.0 } ?: samples[midIdx]
             }
             val omega = 2.0 * PI * evalSample.frequencyHz.toDouble()
-            val lH = evalSample.x / omega
+            val lH = if (omega > 0.0 && evalSample.x > 1e-6) evalSample.x / omega else 0.0
             primaryValue = PrimaryComponentValue(
                 label = "L",
                 value = lH,
@@ -1330,7 +1462,7 @@ object TinyDsp {
                 evalFreqHz = evalSample.frequencyHz,
             )
             val srfCross = xCrossings.firstOrNull { it.frequencyHz > evalSample.frequencyHz.toDouble() }
-            if (srfCross != null && lH > 0.0) {
+            if (srfCross != null && lH > 0.0 && srfCross.frequencyHz > 0.0) {
                 srfHz = srfCross.frequencyHz
                 parasiticCpF = 1.0 / ((2.0 * PI * srfHz).pow(2) * lH)
             }
@@ -1338,10 +1470,12 @@ object TinyDsp {
             componentType = "Capacitor"
             val evalSample = when {
                 samples[nearest50Idx].x < -2.0 -> samples[nearest50Idx]
-                else -> samples.firstOrNull { it.x < -5.0 } ?: samples[midIdx]
+                else -> samples.firstOrNull { it.x < -5.0 }
+                    ?: samples.firstOrNull { it.x < -1e-6 }
+                    ?: samples[midIdx]
             }
             val omega = 2.0 * PI * evalSample.frequencyHz.toDouble()
-            val cF = -1.0 / (omega * evalSample.x)
+            val cF = if (omega > 0.0 && evalSample.x < -1e-6) -1.0 / (omega * evalSample.x) else 0.0
             primaryValue = PrimaryComponentValue(
                 label = "C",
                 value = cF,
@@ -1486,10 +1620,22 @@ object TinyDsp {
 
         val deltas = List(chosen.size - 1) { i -> chosen[i + 1].frequencyHz - chosen[i].frequencyHz }.sorted()
         val deltaFHz = deltas[deltas.size / 2]
-        val lengthM = (SPEED_OF_LIGHT_MPS * velocityFactor) / (2.0 * deltaFHz)
+        if (!deltaFHz.isFinite() || deltaFHz <= 0.0) {
+            return CableAnalysisResult(
+                crossings = chosen,
+                deltaFHz = null,
+                firstPairDeltaFHz = chosen[1].frequencyHz - chosen[0].frequencyHz,
+                lengthM = null,
+                lengthFt = null,
+                computedVf = null,
+            )
+        }
+        val safeVf = velocityFactor.takeIf { it.isFinite() && it > 0.0 && it <= 1.0 } ?: 0.66
+        val safeKnownLen = knownLengthM?.takeIf { it.isFinite() && it > 0.0 }
+        val lengthM = (SPEED_OF_LIGHT_MPS * safeVf) / (2.0 * deltaFHz)
         val lengthFt = lengthM * METER_TO_FEET
-        val computedVf = if (knownLengthM != null && knownLengthM > 0.0) {
-            (2.0 * knownLengthM * deltaFHz) / SPEED_OF_LIGHT_MPS
+        val computedVf = if (safeKnownLen != null) {
+            (2.0 * safeKnownLen * deltaFHz) / SPEED_OF_LIGHT_MPS
         } else {
             null
         }
@@ -1505,63 +1651,60 @@ object TinyDsp {
     }
 
     fun exportS11Csv(sweep: S11SweepResult): String {
-        val sb = StringBuilder()
+        val sb = StringBuilder(sweep.samples.size * 96 + 128)
         sb.append("frequency_hz,rl_db,phase_deg,swr,r_ohm,x_ohm,z_ohm,gamma_re,gamma_im,raw_i,raw_q")
+        val fmt = Formatter(sb, Locale.US)
         for (s in sweep.samples) {
             sb.append('\n')
-            sb.append(
-                String.format(
-                    Locale.US,
-                    "%d,%.4f,%.3f,%.4f,%.3f,%.3f,%.3f,%.6f,%.6f,%.2f,%.2f",
-                    s.frequencyHz,
-                    s.returnLossDb,
-                    s.phaseDeg,
-                    s.swr,
-                    s.r,
-                    s.x,
-                    s.zMag,
-                    s.u,
-                    s.v,
-                    s.rawI,
-                    s.rawQ,
-                ),
+            fmt.format(
+                "%d,%.4f,%.3f,%.4f,%.3f,%.3f,%.3f,%.6f,%.6f,%.2f,%.2f",
+                s.frequencyHz,
+                s.returnLossDb,
+                s.phaseDeg,
+                s.swr,
+                s.r,
+                s.x,
+                s.zMag,
+                s.u,
+                s.v,
+                s.rawI,
+                s.rawQ,
             )
         }
         return sb.toString()
     }
 
     fun exportS21Csv(sweep: S21SweepResult): String {
-        val sb = StringBuilder()
+        val sb = StringBuilder(sweep.samples.size * 72 + 128)
         sb.append("frequency_hz,s21_db,phase_deg,rs_ohm,xs_ohm,z_ohm,raw_i,raw_q")
+        val fmt = Formatter(sb, Locale.US)
         for (s in sweep.samples) {
             sb.append('\n')
-            sb.append(
-                String.format(
-                    Locale.US,
-                    "%d,%.4f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f",
-                    s.frequencyHz,
-                    s.transmissionLossDb,
-                    s.phaseDeg,
-                    s.r,
-                    s.x,
-                    s.zMag,
-                    s.rawI,
-                    s.rawQ,
-                ),
+            fmt.format(
+                "%d,%.4f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f",
+                s.frequencyHz,
+                s.transmissionLossDb,
+                s.phaseDeg,
+                s.r,
+                s.x,
+                s.zMag,
+                s.rawI,
+                s.rawQ,
             )
         }
         return sb.toString()
     }
 
     fun exportTouchstoneS1p(sweep: S11SweepResult, z0: Int = 50): String {
-        val sb = StringBuilder()
+        val sb = StringBuilder(sweep.samples.size * 40 + 128)
         val tempStr = if (sweep.tempC.isFinite()) String.format(Locale.US, "%.1f", sweep.tempC) else "N/A"
         sb.append("! miniVNA Tiny Android Export\n")
         sb.append("! TempC: $tempStr\n")
         sb.append("# HZ S RI R $z0")
+        val fmt = Formatter(sb, Locale.US)
         for (s in sweep.samples) {
             sb.append('\n')
-            sb.append(String.format(Locale.US, "%d %.6f %.6f", s.frequencyHz, s.u, s.v))
+            fmt.format("%d %.6f %.6f", s.frequencyHz, s.u, s.v)
         }
         return sb.toString()
     }
@@ -1574,13 +1717,23 @@ object TinyDsp {
         samples: List<S11Point>,
         maxPoints: Int = 5,
     ): List<ResonancePoint> {
-        if (samples.size < 5) return emptyList()
-        val finiteSwr = samples.mapNotNull { it.swr.takeIf { v -> v.isFinite() } }.sorted()
-        if (finiteSwr.isEmpty()) return emptyList()
+        val n = samples.size
+        if (n < 5) return emptyList()
+        val tmpSwr = DoubleArray(n)
+        var finiteCount = 0
+        for (i in 0 until n) {
+            val v = samples[i].swr
+            if (v.isFinite()) {
+                tmpSwr[finiteCount++] = v
+            }
+        }
+        if (finiteCount == 0) return emptyList()
+        val finiteSwr = tmpSwr.copyOf(finiteCount)
+        finiteSwr.sort()
 
-        val minSwr = finiteSwr.first()
-        val maxSwr = finiteSwr.last()
-        val medianSwr = finiteSwr[finiteSwr.size / 2]
+        val minSwr = finiteSwr[0]
+        val maxSwr = finiteSwr[finiteCount - 1]
+        val medianSwr = finiteSwr[finiteCount / 2]
         if (maxSwr - minSwr < 0.25 && minSwr >= maxSwr * 0.85) {
             return emptyList()
         }
@@ -1588,7 +1741,7 @@ object TinyDsp {
         val candidates = mutableListOf<ResonancePoint>()
 
         // 1. Low-impedance X=0 crossings
-        for (i in 1..samples.lastIndex) {
+        for (i in 1 until n) {
             val prev = samples[i - 1]
             val curr = samples[i]
             if (!prev.x.isFinite() || !curr.x.isFinite()) continue
@@ -1610,9 +1763,33 @@ object TinyDsp {
             }
         }
 
-        // 2. Prominent local SWR minima
-        val halfWin = max(3, samples.size / 20)
-        for (i in 2..(samples.lastIndex - 2)) {
+        // 2. Prominent local SWR minima using O(N) monotonic deque for centered window maximum
+        val halfWin = max(3, n / 20)
+        val deque = IntArray(n)
+        var head = 0
+        var tail = 0
+        val winMax = DoubleArray(n)
+        var addedUpTo = -1
+        for (i in 0 until n) {
+            val hi = min(n - 1, i + halfWin)
+            while (addedUpTo < hi) {
+                addedUpTo++
+                val v = samples[addedUpTo].swr
+                if (v.isFinite()) {
+                    while (tail > head && samples[deque[tail - 1]].swr <= v) {
+                        tail--
+                    }
+                    deque[tail++] = addedUpTo
+                }
+            }
+            val lo = max(0, i - halfWin)
+            while (tail > head && deque[head] < lo) {
+                head++
+            }
+            winMax[i] = if (tail > head) samples[deque[head]].swr else Double.NEGATIVE_INFINITY
+        }
+
+        for (i in 2..(n - 3)) {
             val s = samples[i]
             if (!s.swr.isFinite() || s.swr > 3.5) continue
             val isLocalMin = (i - 2..i + 2).all { j ->
@@ -1624,13 +1801,7 @@ object TinyDsp {
                     (samples[i + 1].swr.isFinite() && s.swr < samples[i + 1].swr)
             if (!isLocalMin || !strictlyLowerNeighbor) continue
 
-            var localMax = s.swr
-            val lo = max(0, i - halfWin)
-            val hi = min(samples.lastIndex, i + halfWin)
-            for (j in lo..hi) {
-                val v = samples[j].swr
-                if (v.isFinite() && v > localMax) localMax = v
-            }
+            val localMax = max(s.swr, winMax[i])
             if (localMax - s.swr >= 0.25) {
                 candidates.add(
                     ResonancePoint(
@@ -1807,7 +1978,7 @@ object TinyDsp {
                 okHz += when {
                     aOk && bOk -> df
                     aOk && !bOk -> df * ((validThreshold - a.swr) / (b.swr - a.swr)).coerceIn(0.0, 1.0)
-                    !aOk && bOk -> df * ((a.swr - validThreshold) / (a.swr - b.swr)).coerceIn(0.0, 1.0)
+                    !aOk && bOk -> df * ((validThreshold - b.swr) / (a.swr - b.swr)).coerceIn(0.0, 1.0)
                     else -> 0.0
                 }
             }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,11 +45,12 @@ import androidx.compose.ui.unit.sp
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.ComponentResonanceAnalysis
 import com.minivna.tiny.dsp.PrimaryComponentValue
+import com.minivna.tiny.dsp.ResonancePoint
 import com.minivna.tiny.dsp.RlcPointAnalysis
 import com.minivna.tiny.dsp.S11Point
 import com.minivna.tiny.dsp.S11SweepResult
-import com.minivna.tiny.dsp.TinyDsp
 import com.minivna.tiny.dsp.XCrossing
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.ui.charts.AxisSide
 import com.minivna.tiny.ui.charts.CartesianChart
 import com.minivna.tiny.ui.charts.CartesianChartData
@@ -57,13 +59,13 @@ import com.minivna.tiny.ui.charts.ChartSeries
 import com.minivna.tiny.ui.charts.ResonanceAnnotation
 import com.minivna.tiny.ui.charts.SmithChart
 import com.minivna.tiny.ui.components.BadgeTone
+import com.minivna.tiny.ui.components.CompactIconActionButton
 import com.minivna.tiny.ui.components.MarkerDisplayEntry
 import com.minivna.tiny.ui.components.MarkerMetricSegment
 import com.minivna.tiny.ui.components.MultiMarkerBar
 import com.minivna.tiny.ui.components.PresetDropdownButton
 import com.minivna.tiny.ui.components.SweepConfigDialog
 import com.minivna.tiny.ui.components.VnaSectionCard
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaBadgeShape
 import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
@@ -101,9 +103,11 @@ fun RlcZizlScreen(
     onMoveMarker: (Int, Int) -> Unit,
     onAddMarker: () -> Unit,
     onRemoveMarker: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    onStopSweep: () -> Unit = {},
+    onNavigateZizl: () -> Unit = {},
     onCycleDbScale: () -> Unit = {},
     onCycleOhmScale: () -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val colors = VnaTheme.colors
     val sweep = state.rlcSweep
@@ -117,8 +121,8 @@ fun RlcZizlScreen(
     val leftAxisScaleBadge = state.s11DbScaleMode.label
     val rightAxisScaleBadge = state.s11OhmScaleMode.label
     val samples = sweep?.samples.orEmpty()
-    val resonanceAnnotations = remember(samples, state.rlcResonanceAnalysis, state.showResonanceMarkers) {
-        buildRlcResonanceAnnotations(samples, state.rlcResonanceAnalysis, state.showResonanceMarkers)
+    val resonanceAnnotations = remember(state.rlcResonances, samples.size, state.rlcResonanceAnalysis, state.showResonanceMarkers) {
+        buildRlcResonanceAnnotations(state.rlcResonances, samples.size, state.rlcResonanceAnalysis, state.showResonanceMarkers)
     }
     val resonanceIndices = remember(resonanceAnnotations) { resonanceAnnotations.map { it.index } }
     val sortedMarkerEntries = remember(state.rlcMarkers, samples, colors) {
@@ -127,13 +131,12 @@ fun RlcZizlScreen(
             .map { (id, idx) ->
                 val color = colors.markerColor(id)
                 val pt = samples.getOrNull(idx)
-                val summary = formatRlcValues(pt)
                 Triple(
                     ChartMarker(id = id, index = idx, color = color, label = "M$id"),
                     MarkerDisplayEntry(
                         id = id,
                         color = color,
-                        summaryText = if (pt != null) "${RfFormatters.formatFreqCompact(pt.frequencyHz)} $summary" else "—",
+                        summaryText = "—",
                         segments = formatRlcSegments(pt, colors),
                     ),
                     pt,
@@ -161,6 +164,16 @@ fun RlcZizlScreen(
                 contentColor = colors.onPrimaryAccent,
                 onClick = onMeasureRlc,
             )
+            if (state.isScanning) {
+                CompactIconActionButton(
+                    icon = Icons.Rounded.Stop,
+                    contentDescription = "Stop Sweep",
+                    enabled = true,
+                    containerColor = colors.errorRed,
+                    contentColor = colors.onErrorRed,
+                    onClick = onStopSweep,
+                )
+            }
 
             PresetDropdownButton(
                 label = "Preset",
@@ -174,7 +187,7 @@ fun RlcZizlScreen(
                 border = BorderStroke(1.dp, colors.surfaceBorder),
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
+                    .height(32.dp)
                     .clip(RoundedCornerShape(7.dp))
                     .clickable { showSweepDialog = true },
             ) {
@@ -190,7 +203,7 @@ fun RlcZizlScreen(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = "${state.rlcStartMhz}–${state.rlcStopMhz}M",
+                        text = "${state.rlcStartMhz}–${state.rlcStopMhz}M · ${state.rlcSteps}p",
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = colors.textPrimary,
@@ -331,6 +344,7 @@ fun RlcZizlScreen(
                 RlcDisplayMode.INFO -> RlcInfoPanel(
                     state = state,
                     isLandscape = isLandscape,
+                    onNavigateZizl = onNavigateZizl,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -342,7 +356,7 @@ fun RlcZizlScreen(
             sweep?.calibrated == true && state.isZizlActive -> "SOL+ZIZL"
             sweep?.calibrated == true && s11CalWarn -> "SOL ΔT!"
             sweep?.calibrated == true -> "SOL"
-            state.isZizlActive -> "ZIZL"
+            state.isZizlActive -> "Uncal+ZIZL"
             else -> "Uncal"
         }
         val statusBadgeTone = when {
@@ -382,6 +396,7 @@ fun RlcZizlScreen(
 private fun RlcInfoPanel(
     state: VnaUiState,
     isLandscape: Boolean,
+    onNavigateZizl: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = VnaTheme.colors
@@ -529,7 +544,10 @@ private fun RlcInfoPanel(
                 color = colors.badgeOk.bg,
                 shape = VnaBadgeShape,
                 border = BorderStroke(1.dp, colors.badgeOk.border.copy(alpha = 0.7f)),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(VnaBadgeShape)
+                    .clickable(onClick = onNavigateZizl),
             ) {
                 Text(
                     text = "ZIZL De-embedding Active (−${state.zizlLenM} m) — configure in Cal → ZIZL",
@@ -639,15 +657,6 @@ private fun formatRlcSegments(
     )
 }
 
-private fun formatRlcValues(pt: S11Point?): String {
-    if (pt == null) return "—"
-    val hs = RfFormatters.HALF_SPACE
-    return "RL$hs${RfFormatters.formatFixed(pt.returnLossDb, 1)}dB " +
-        "R$hs${RfFormatters.formatFixed(pt.r, 1)}Ω " +
-        "X$hs${RfFormatters.formatSigned(pt.x, 1)}Ω " +
-        "|Z|$hs${RfFormatters.formatFixed(pt.zMag, 1)}Ω"
-}
-
 private fun buildRlcChartData(
     sweep: S11SweepResult?,
     dbScaleMode: DbScaleMode,
@@ -700,18 +709,19 @@ private fun buildRlcChartData(
 }
 
 internal fun buildRlcResonanceAnnotations(
-    samples: List<S11Point>,
+    resonances: List<ResonancePoint>,
+    sampleCount: Int,
     analysis: ComponentResonanceAnalysis?,
     showResonanceMarkers: Boolean,
     maxPoints: Int = 5,
 ): List<ResonanceAnnotation> {
-    if (!showResonanceMarkers || samples.isEmpty()) return emptyList()
-    val clusterRadius = max(3, samples.size / 25)
-    val points = TinyDsp.detectS11Resonances(samples, maxPoints = maxPoints)
+    if (!showResonanceMarkers || sampleCount == 0) return emptyList()
+    val clusterRadius = max(3, sampleCount / 25)
+    val points = resonances
         .map { it.index to it.frequencyHz.toDouble() }
         .toMutableList()
     for (crossing in analysis?.xCrossings.orEmpty()) {
-        val idx = crossing.index.coerceIn(samples.indices)
+        val idx = crossing.index.coerceIn(0, sampleCount - 1)
         if (points.none { abs(it.first - idx) <= clusterRadius }) {
             points.add(idx to crossing.frequencyHz)
         }

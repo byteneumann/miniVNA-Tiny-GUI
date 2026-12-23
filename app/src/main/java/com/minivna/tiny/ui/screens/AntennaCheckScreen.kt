@@ -45,6 +45,7 @@ import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.S11Point
 import com.minivna.tiny.dsp.S11SweepResult
 import com.minivna.tiny.dsp.TinyDsp
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.ui.charts.AxisSide
 import com.minivna.tiny.ui.charts.CartesianChart
 import com.minivna.tiny.ui.charts.CartesianChartData
@@ -54,12 +55,12 @@ import com.minivna.tiny.ui.charts.HorizontalRefLine
 import com.minivna.tiny.ui.charts.ResonanceAnnotation
 import com.minivna.tiny.ui.components.BadgeTone
 import com.minivna.tiny.ui.components.CompactCheckboxRow
+import com.minivna.tiny.ui.components.CompactIconActionButton
 import com.minivna.tiny.ui.components.MarkerDisplayEntry
 import com.minivna.tiny.ui.components.MarkerMetricSegment
 import com.minivna.tiny.ui.components.MultiMarkerBar
 import com.minivna.tiny.ui.components.PresetDropdownButton
 import com.minivna.tiny.ui.components.SweepConfigDialog
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaButtonShape
 import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
@@ -104,16 +105,14 @@ fun AntennaCheckScreen(
     val samples = sweep?.samples.orEmpty()
     var showConfigDialog by remember { mutableStateOf(false) }
 
-    val chartData = remember(
+    val liveChartData = remember(
         sweep,
-        state.antennaPreviousSweep,
-        state.antennaShowCompare,
         analysis,
         state.antennaShowX,
         state.antennaShowRl,
         state.antennaSwrScaleMode,
-        state.s11OhmScaleMode,
-        state.s11DbScaleMode,
+        state.antennaOhmScaleMode,
+        state.antennaDbScaleMode,
         colors,
     ) {
         buildAntennaChartData(
@@ -122,19 +121,37 @@ fun AntennaCheckScreen(
             showX = state.antennaShowX,
             showRl = state.antennaShowRl,
             swrScaleMode = state.antennaSwrScaleMode,
-            ohmScaleMode = state.s11OhmScaleMode,
-            dbScaleMode = state.s11DbScaleMode,
+            ohmScaleMode = state.antennaOhmScaleMode,
+            dbScaleMode = state.antennaDbScaleMode,
             colors = colors,
-            previousSweep = state.antennaPreviousSweep,
-            showCompare = state.antennaShowCompare,
+            previousSweep = null,
+            showCompare = false,
         )
     }
+    val refSeries = remember(
+        state.antennaPreviousSweep,
+        state.antennaShowCompare,
+        state.antennaShowX,
+        state.antennaShowRl,
+        colors,
+    ) {
+        if (state.antennaShowCompare) {
+            buildAntennaReferenceSeries(state.antennaPreviousSweep, state.antennaShowX, state.antennaShowRl, colors)
+        } else {
+            emptyList()
+        }
+    }
+    val chartData = remember(liveChartData, refSeries) {
+        liveChartData?.let { d ->
+            if (refSeries.isEmpty()) d else d.copy(series = d.series + refSeries)
+        }
+    }
 
-    val resonanceAnnotations = remember(samples, state.antennaShowX) {
-        if (!state.antennaShowX || samples.isEmpty()) {
+    val resonanceAnnotations = remember(state.antennaResonances, state.antennaShowX) {
+        if (!state.antennaShowX || state.antennaResonances.isEmpty()) {
             emptyList()
         } else {
-            TinyDsp.detectS11Resonances(samples)
+            state.antennaResonances
                 .filter { it.isZeroCrossing }
                 .map { ResonanceAnnotation(index = it.index, label = RfFormatters.formatFreqCompact(it.frequencyHz)) }
         }
@@ -166,11 +183,6 @@ fun AntennaCheckScreen(
                         add(MarkerMetricSegment("X$hs${RfFormatters.formatSigned(pt.x, 1)}Ω", colors.traceX))
                     }
                 }
-                val summary = if (pt != null) {
-                    "${RfFormatters.formatFreqCompact(pt.frequencyHz)} SWR$hs${RfFormatters.formatSwr(pt.swr)}"
-                } else {
-                    "—"
-                }
                 Triple(
                     ChartMarker(
                         id = id,
@@ -182,7 +194,7 @@ fun AntennaCheckScreen(
                     MarkerDisplayEntry(
                         id = id,
                         color = color,
-                        summaryText = summary,
+                        summaryText = "—",
                         segments = segs,
                         isTrackingMinSwr = id == state.antennaMinSwrMarkerId,
                     ),
@@ -328,8 +340,8 @@ fun AntennaCheckScreen(
             resonances = resonanceAnnotations,
             leftAxisScaleBadge = state.antennaSwrScaleMode.label,
             rightAxisScaleBadge = when {
-                state.antennaShowX -> state.s11OhmScaleMode.label
-                state.antennaShowRl -> state.s11DbScaleMode.label
+                state.antennaShowX -> state.antennaOhmScaleMode.label
+                state.antennaShowRl -> state.antennaDbScaleMode.label
                 else -> null
             },
             onLeftAxisTap = onCycleSwrScale,
@@ -416,7 +428,7 @@ fun AntennaCheckScreen(
                                 .height(32.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                         ) {
-                            Text("X: ${state.s11OhmScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
+                            Text("X: ${state.antennaOhmScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
                         }
                     } else {
                         OutlinedButton(
@@ -428,7 +440,7 @@ fun AntennaCheckScreen(
                                 .height(32.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                         ) {
-                            Text("RL: ${state.s11DbScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
+                            Text("RL: ${state.antennaDbScaleMode.label}", fontSize = 11.5.sp, maxLines = 1)
                         }
                     }
                 }
@@ -635,43 +647,8 @@ internal fun buildAntennaChartData(
             )
         }
     }
-    val refSeries = if (showCompare && previousSweep != null && previousSweep.samples.isNotEmpty()) {
-        val prevFreqs = previousSweep.samples.map { it.frequencyHz }
-        buildList {
-            add(
-                ChartSeries(
-                    label = "Prev SWR",
-                    color = colors.traceCompare.copy(alpha = 0.72f),
-                    axis = AxisSide.LEFT,
-                    values = previousSweep.samples.map { it.swr },
-                    isReference = true,
-                    frequenciesHz = prevFreqs,
-                ),
-            )
-            if (showX) {
-                add(
-                    ChartSeries(
-                        label = "Prev X",
-                        color = colors.traceCompare.copy(alpha = 0.52f),
-                        axis = AxisSide.RIGHT,
-                        values = previousSweep.samples.map { it.x },
-                        isReference = true,
-                        frequenciesHz = prevFreqs,
-                    ),
-                )
-            } else if (showRl) {
-                add(
-                    ChartSeries(
-                        label = "Prev RL",
-                        color = colors.traceCompare.copy(alpha = 0.52f),
-                        axis = AxisSide.RIGHT,
-                        values = previousSweep.samples.map { it.returnLossDb },
-                        isReference = true,
-                        frequenciesHz = prevFreqs,
-                    ),
-                )
-            }
-        }
+    val refSeries = if (showCompare) {
+        buildAntennaReferenceSeries(previousSweep, showX, showRl, colors)
     } else {
         emptyList()
     }
@@ -710,6 +687,51 @@ internal fun buildAntennaChartData(
         horizontalRefLines = refLines,
         emptyMessage = "No antenna sweep — select a band and tap Play",
     )
+}
+
+private fun buildAntennaReferenceSeries(
+    previousSweep: S11SweepResult?,
+    showX: Boolean,
+    showRl: Boolean,
+    colors: VnaColorPalette,
+): List<ChartSeries> {
+    if (previousSweep == null || previousSweep.samples.isEmpty()) return emptyList()
+    val prevFreqs = previousSweep.samples.map { it.frequencyHz }
+    return buildList {
+        add(
+            ChartSeries(
+                label = "Prev SWR",
+                color = colors.traceCompare.copy(alpha = 0.72f),
+                axis = AxisSide.LEFT,
+                values = previousSweep.samples.map { it.swr },
+                isReference = true,
+                frequenciesHz = prevFreqs,
+            ),
+        )
+        if (showX) {
+            add(
+                ChartSeries(
+                    label = "Prev X",
+                    color = colors.traceCompare.copy(alpha = 0.52f),
+                    axis = AxisSide.RIGHT,
+                    values = previousSweep.samples.map { it.x },
+                    isReference = true,
+                    frequenciesHz = prevFreqs,
+                ),
+            )
+        } else if (showRl) {
+            add(
+                ChartSeries(
+                    label = "Prev RL",
+                    color = colors.traceCompare.copy(alpha = 0.52f),
+                    axis = AxisSide.RIGHT,
+                    values = previousSweep.samples.map { it.returnLossDb },
+                    isReference = true,
+                    frequenciesHz = prevFreqs,
+                ),
+            )
+        }
+    }
 }
 
 private fun buildPreviewAntennaState(): VnaUiState {

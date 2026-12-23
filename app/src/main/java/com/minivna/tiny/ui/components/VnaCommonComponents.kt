@@ -1,6 +1,8 @@
 package com.minivna.tiny.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -9,9 +11,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -37,10 +42,10 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
@@ -52,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +69,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -79,23 +90,87 @@ import androidx.compose.ui.text.withStyle
 import kotlinx.coroutines.delay
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.storage.StorageMediaType
 import com.minivna.tiny.storage.StorageSettings
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaBadgeShape
 import com.minivna.tiny.ui.theme.VnaButtonShape
 import com.minivna.tiny.ui.theme.VnaTheme
 import com.minivna.tiny.viewmodel.PlotViewMode
 import com.minivna.tiny.viewmodel.VnaBandPresets
+import io.github.byteneumann.minivnatinygui.R
 
 enum class BadgeTone {
     OK,
     WARN,
     OFF,
     ERR,
+}
+
+@Composable
+fun VnaAppIcon(
+    size: Dp,
+    cornerRadius: Dp,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius)),
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_background),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Image(
+            painter = painterResource(R.mipmap.ic_launcher_foreground),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(scaleX = 1.45f, scaleY = 1.45f),
+        )
+    }
+}
+
+@Composable
+internal fun CompactIconActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    borderColor: Color? = null,
+    onClick: () -> Unit,
+) {
+    val bg = if (enabled) containerColor else containerColor.copy(alpha = 0.35f)
+    val fg = if (enabled) contentColor else contentColor.copy(alpha = 0.5f)
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(7.dp),
+        border = borderColor?.let { BorderStroke(1.2.dp, if (enabled) it else it.copy(alpha = 0.35f)) },
+        modifier = modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(enabled = enabled) { onClick() },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = fg,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -256,9 +331,12 @@ internal fun rememberSelectAllTextFieldState(
     var focused by remember { mutableStateOf(false) }
     val latestOnValueChange by rememberUpdatedState(onValueChange)
 
-    val synced = syncExternalText(fieldState, value)
-    if (synced != fieldState) {
-        fieldState = synced
+    val effective = syncExternalText(fieldState, value)
+    val latestEffective by rememberUpdatedState(effective)
+    SideEffect {
+        if (effective != fieldState) {
+            fieldState = effective
+        }
     }
 
     LaunchedEffect(focused, selectAllOnFocus) {
@@ -272,17 +350,18 @@ internal fun rememberSelectAllTextFieldState(
 
     return SelectAllTextFieldBinding(
         textFieldValue = TextFieldValue(
-            text = fieldState.text,
-            selection = TextRange(fieldState.selectionStart, fieldState.selectionEnd),
+            text = effective.text,
+            selection = TextRange(effective.selectionStart, effective.selectionEnd),
         ),
         onTextFieldValueChange = { incoming ->
+            val current = latestEffective
             val next = onSelectAllValueChange(
-                current = fieldState,
+                current = current,
                 newText = incoming.text,
                 newSelectionStart = incoming.selection.start,
                 newSelectionEnd = incoming.selection.end,
             )
-            val textChanged = next.text != fieldState.text
+            val textChanged = next.text != current.text
             fieldState = next
             if (textChanged) {
                 latestOnValueChange(next.text)
@@ -291,7 +370,7 @@ internal fun rememberSelectAllTextFieldState(
         onFocusChanged = { isNowFocused ->
             if (isNowFocused != focused) {
                 focused = isNowFocused
-                fieldState = onSelectAllFocusChanged(fieldState, isNowFocused, selectAllOnFocus)
+                fieldState = onSelectAllFocusChanged(latestEffective, isNowFocused, selectAllOnFocus)
             }
         },
         isFocused = focused,
@@ -365,7 +444,6 @@ fun CompactNumericField(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompactCheckboxRow(
     checked: Boolean,
@@ -377,14 +455,14 @@ fun CompactCheckboxRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 34.dp)
+            .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(6.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 2.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 28.dp) {
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 36.dp) {
             Checkbox(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
@@ -475,6 +553,9 @@ fun VnaConfigDialog(
     dismissLabel: String = "Cancel",
     onDismissAction: (() -> Unit)? = null,
     dismissActionEnabled: Boolean = true,
+    isDestructiveConfirm: Boolean = false,
+    secondaryLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -489,11 +570,45 @@ fun VnaConfigDialog(
             dismissLabel = dismissLabel,
             onDismissAction = onDismissAction,
             dismissActionEnabled = dismissActionEnabled,
+            isDestructiveConfirm = isDestructiveConfirm,
+            secondaryLabel = secondaryLabel,
+            onSecondaryAction = onSecondaryAction,
             content = content,
         )
     }
 }
 
+@Composable
+fun VnaConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    dismissLabel: String = "Cancel",
+    isDestructiveConfirm: Boolean = false,
+    secondaryLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+) {
+    VnaConfigDialog(
+        title = title,
+        onDismiss = onDismiss,
+        confirmLabel = confirmLabel,
+        onConfirm = onConfirm,
+        dismissLabel = dismissLabel,
+        isDestructiveConfirm = isDestructiveConfirm,
+        secondaryLabel = secondaryLabel,
+        onSecondaryAction = onSecondaryAction,
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = VnaTheme.colors.textMuted,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VnaConfigDialogSurface(
     title: String,
@@ -503,13 +618,19 @@ private fun VnaConfigDialogSurface(
     dismissLabel: String = "Cancel",
     onDismissAction: (() -> Unit)? = null,
     dismissActionEnabled: Boolean = true,
+    isDestructiveConfirm: Boolean = false,
+    secondaryLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = VnaTheme.colors
-    val config = LocalConfiguration.current
-    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val windowSize = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    val widthDp = with(density) { windowSize.width.toDp() }
+    val heightDp = with(density) { windowSize.height.toDp() }
+    val isLandscape = widthDp > heightDp
     val maxDialogWidth = if (isLandscape) 520.dp else 400.dp
-    val maxDialogHeight = (config.screenHeightDp * 0.90f).dp
+    val maxDialogHeight = heightDp * 0.90f
 
     Surface(
         color = colors.surface,
@@ -539,26 +660,46 @@ private fun VnaConfigDialogSurface(
                 content = content,
             )
             HorizontalDivider(color = colors.surfaceBorder.copy(alpha = 0.6f))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                TextButton(
-                    onClick = { onDismissAction?.invoke() ?: onDismiss() },
-                    enabled = dismissActionEnabled,
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                ) {
-                    Text(dismissLabel, fontSize = 12.5.sp)
+                if (dismissLabel.isNotEmpty()) {
+                    TextButton(
+                        onClick = { onDismissAction?.invoke() ?: onDismiss() },
+                        enabled = dismissActionEnabled,
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) {
+                        Text(dismissLabel, fontSize = 12.5.sp)
+                    }
+                }
+                if (secondaryLabel != null && onSecondaryAction != null) {
+                    OutlinedButton(
+                        shape = VnaButtonShape,
+                        onClick = onSecondaryAction,
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    ) {
+                        Text(secondaryLabel, fontSize = 12.5.sp, maxLines = 1)
+                    }
                 }
                 Button(
                     shape = VnaButtonShape,
                     onClick = onConfirm,
+                    colors = if (isDestructiveConfirm) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = colors.errorRed,
+                            contentColor = colors.onErrorRed,
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
                     modifier = Modifier.height(34.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                 ) {
-                    Text(confirmLabel, fontSize = 12.5.sp)
+                    Text(confirmLabel, fontSize = 12.5.sp, maxLines = 1)
                 }
             }
         }
@@ -885,13 +1026,14 @@ fun MultiMarkerBar(
                                     color = if (isActive) entry.color else colors.surfaceBorder,
                                 ),
                                 modifier = Modifier
+                                    .heightIn(min = 34.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable { onSelectMarker(entry.id) },
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -918,12 +1060,13 @@ fun MultiMarkerBar(
                                 shape = RoundedCornerShape(6.dp),
                                 border = BorderStroke(1.dp, colors.surfaceBorder),
                                 modifier = Modifier
+                                    .heightIn(min = 34.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable { onAddMarker() },
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
@@ -951,12 +1094,13 @@ fun MultiMarkerBar(
                                 shape = RoundedCornerShape(6.dp),
                                 border = BorderStroke(1.dp, colors.surfaceBorder),
                                 modifier = Modifier
+                                    .heightIn(min = 34.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable { onRemoveMarker(activeMarkerId) },
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Remove,
@@ -998,18 +1142,21 @@ fun MultiMarkerBar(
                                 shape = RoundedCornerShape(6.dp),
                                 border = BorderStroke(1.dp, pillBorder),
                                 modifier = Modifier
+                                    .heightIn(min = 34.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable(enabled = extraActionEnabled) { onExtraAction() },
                             ) {
-                                Text(
-                                    text = extraActionLabel,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (extraActionActive) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = pillTextColor,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = extraActionLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (extraActionActive) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = pillTextColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1408,7 +1555,7 @@ private fun StorageLocationDialogBody(
                         )
                     }
                     Text(
-                        text = settings.pathFor(type),
+                        text = settings.pathFor(type, isScopedStorage = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = colors.textPrimary,

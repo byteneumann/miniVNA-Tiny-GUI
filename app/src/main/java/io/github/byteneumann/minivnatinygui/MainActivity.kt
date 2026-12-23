@@ -66,8 +66,8 @@ class MainActivity : ComponentActivity() {
         registerScreenStateReceiver()
         initOrientationListener()
         setContent {
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
-            val isDark = state.themeMode == VnaThemeMode.DARK
+            val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            val isDark = themeMode == VnaThemeMode.DARK
 
             DisposableEffect(isDark) {
                 val style = if (isDark) {
@@ -91,7 +91,15 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         maybeRestoreLandscapeAfterUnlock()
+        if (viewModel.orientationTracker.holdingRestoredLandscape) {
+            orientationListener?.takeIf { it.canDetectOrientation() }?.enable()
+        }
         recordInteractiveOrientationIfUnlocked()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        orientationListener?.disable()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -169,12 +177,14 @@ class MainActivity : ComponentActivity() {
 
     private fun maybeRestoreLandscapeAfterUnlock() {
         if (!powerManager.isInteractive || keyguardManager.isKeyguardLocked) return
+        val listener = orientationListener ?: return
+        if (!listener.canDetectOrientation()) return
         val side = viewModel.orientationTracker.onUnlocked(SystemClock.elapsedRealtime()) ?: return
         requestedOrientation = when (side) {
             LandscapeSide.REVERSE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
             LandscapeSide.STANDARD -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         }
-        orientationListener?.takeIf { it.canDetectOrientation() }?.enable()
+        listener.enable()
     }
 
     private fun recordInteractiveOrientationIfUnlocked(config: Configuration = resources.configuration) {

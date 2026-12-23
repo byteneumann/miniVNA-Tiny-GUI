@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -12,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -23,6 +26,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -30,12 +35,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.minivna.tiny.ui.format.RfFormatters
+import com.minivna.tiny.format.RfFormatters
+import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+private val DASH_6_5 = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+private val DASH_8_6 = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+private val DASH_10_5 = PathEffect.dashPathEffect(floatArrayOf(10f, 5f), 0f)
+private val RES_DOT_3_5 = PathEffect.dashPathEffect(floatArrayOf(3f, 5f), 0f)
 
 data class ChartSeries(
     val label: String,
@@ -78,14 +89,61 @@ data class ResonanceAnnotation(
     val label: String,
 )
 
+private data class MeasuredResonancePill(
+    val rx: Float,
+    val measured: TextLayoutResult,
+    val pillW: Float,
+    val pillH: Float,
+)
+
+private data class CachedTracePath(
+    val path: Path,
+    val color: Color,
+    val stroke: Stroke,
+)
+
+private data class CachedRefLine(
+    val y: Float,
+    val color: Color,
+    val labelLayout: TextLayoutResult?,
+    val labelPos: Offset,
+)
+
+private data class CachedLegendEntry(
+    val color: Color,
+    val swatchTopLeft: Offset,
+    val measured: TextLayoutResult,
+    val textTopLeft: Offset,
+)
+
+private data class CachedScaleBadge(
+    val fill: Color,
+    val border: Color,
+    val topLeft: Offset,
+    val size: Size,
+    val measured: TextLayoutResult,
+    val textTopLeft: Offset,
+)
+
+private data class CachedResonancePoint(
+    val rx: Float,
+    val seriesY: Float?,
+)
+
+private data class CachedTickLabel(
+    val coord: Float,
+    val measured: TextLayoutResult,
+    val topLeft: Offset,
+)
+
 @Composable
 fun CartesianChart(
     data: CartesianChartData?,
+    modifier: Modifier = Modifier,
     markers: List<ChartMarker> = emptyList(),
     activeMarkerId: Int = 1,
     onMarkerMove: ((markerId: Int, index: Int) -> Unit)? = null,
     onMarkerSelect: ((markerId: Int) -> Unit)? = null,
-    modifier: Modifier = Modifier,
     resonances: List<ResonanceAnnotation> = emptyList(),
     leftAxisScaleBadge: String? = null,
     rightAxisScaleBadge: String? = null,
@@ -93,7 +151,7 @@ fun CartesianChart(
     onRightAxisTap: (() -> Unit)? = null,
 ) {
     val colors = VnaTheme.colors
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
 
     val axisInputs = remember(data) {
         val all = data?.series.orEmpty()
@@ -128,36 +186,7 @@ fun CartesianChart(
     val latestOnLeftAxisTap by rememberUpdatedState(onLeftAxisTap)
     val latestOnRightAxisTap by rememberUpdatedState(onRightAxisTap)
 
-    val labelStyle = remember(colors.textMuted) {
-        TextStyle(color = colors.textMuted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-    }
-    val rightLabelStyle = remember(colors.chartRightAxisText) {
-        TextStyle(color = colors.chartRightAxisText, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-    }
-    val legendStyle = remember(colors.chartLegendText) {
-        TextStyle(color = colors.chartLegendText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-    }
-    val emptyStyle = remember(colors.textSubtle) {
-        TextStyle(color = colors.textSubtle, fontSize = 13.sp)
-    }
-    val scaleBadgeStyle = remember(colors.primaryAccent) {
-        TextStyle(
-            color = colors.primaryAccent,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-        )
-    }
-    val resonanceLabelStyle = remember(colors.chartResonanceText) {
-        TextStyle(
-            color = colors.chartResonanceText,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace,
-        )
-    }
-
-    Canvas(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.chartBg)
@@ -320,420 +349,632 @@ fun CartesianChart(
                 }
             },
     ) {
+        CartesianStaticPlot(
+            data = data,
+            leftRange = leftRange,
+            rightRange = rightRange,
+            resonances = resonances,
+            leftAxisScaleBadge = leftAxisScaleBadge,
+            rightAxisScaleBadge = rightAxisScaleBadge,
+            colors = colors,
+            textMeasurer = textMeasurer,
+        )
+
+        if (data != null && data.frequenciesHz.isNotEmpty() && data.series.isNotEmpty() && markers.isNotEmpty()) {
+            CartesianMarkerOverlay(
+                data = data,
+                leftRange = leftRange,
+                rightRange = rightRange,
+                hasResonanceLabels = resonances.any { it.index in data.frequenciesHz.indices && it.label.isNotEmpty() },
+                markers = markers,
+                activeMarkerId = activeMarkerId,
+                draggingMarkerId = draggingMarkerId,
+                colors = colors,
+                textMeasurer = textMeasurer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CartesianStaticPlot(
+    data: CartesianChartData?,
+    leftRange: AxisRange?,
+    rightRange: AxisRange?,
+    resonances: List<ResonanceAnnotation>,
+    leftAxisScaleBadge: String?,
+    rightAxisScaleBadge: String?,
+    colors: VnaColorPalette,
+    textMeasurer: TextMeasurer,
+) {
+    val labelStyle = remember(colors.textMuted) {
+        TextStyle(color = colors.textMuted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+    }
+    val rightLabelStyle = remember(colors.chartRightAxisText) {
+        TextStyle(color = colors.chartRightAxisText, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+    }
+    val legendStyle = remember(colors.chartLegendText) {
+        TextStyle(color = colors.chartLegendText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+    val emptyStyle = remember(colors.textSubtle) {
+        TextStyle(color = colors.textSubtle, fontSize = 13.sp)
+    }
+    val scaleBadgeStyle = remember(colors.primaryAccent) {
+        TextStyle(
+            color = colors.primaryAccent,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+    val resonanceLabelStyle = remember(colors.chartResonanceText) {
+        TextStyle(
+            color = colors.chartResonanceText,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+
+    Spacer(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val leftPad = if (leftRange != null) 38.dp.toPx() else 6.dp.toPx()
+                val rightPad = if (rightRange != null) 38.dp.toPx() else 6.dp.toPx()
+                val topPad = 20.dp.toPx()
+                val hasResonanceLabels = data != null &&
+                    data.frequenciesHz.isNotEmpty() &&
+                    resonances.any { it.index in data.frequenciesHz.indices && it.label.isNotEmpty() }
+                val bottomPad = if (hasResonanceLabels) 35.dp.toPx() else 20.dp.toPx()
+                val plotW = (size.width - leftPad - rightPad).coerceAtLeast(10f)
+                val plotH = (size.height - topPad - bottomPad).coerceAtLeast(10f)
+
+                val borderStroke = Stroke(width = 1.dp.toPx())
+                val gridStrokePx = 1.dp.toPx()
+                val zeroStrokePx = 1.4.dp.toPx()
+                val refStrokePx = 1.3.dp.toPx()
+                val refTraceStroke = Stroke(width = 1.6.dp.toPx())
+                val liveTraceStroke = Stroke(width = 2.0.dp.toPx())
+                val badgeBorderStroke = Stroke(width = 0.8.dp.toPx())
+                val diamondStroke = Stroke(width = 1.1.dp.toPx())
+                val corner3 = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+
+                if (data == null || data.frequenciesHz.isEmpty() || data.series.isEmpty()) {
+                    val emptyMeasured = textMeasurer.measure(data?.emptyMessage ?: "No sweep data", emptyStyle)
+                    val emptyPos = Offset(
+                        x = (leftPad + (plotW - emptyMeasured.size.width) / 2f).coerceAtLeast(4f),
+                        y = topPad + (plotH - emptyMeasured.size.height) / 2f,
+                    )
+                    return@drawWithCache onDrawBehind {
+                        drawRect(
+                            color = colors.chartBorder,
+                            topLeft = Offset(leftPad, topPad),
+                            size = Size(plotW, plotH),
+                            style = borderStroke,
+                        )
+                        drawText(textLayoutResult = emptyMeasured, topLeft = emptyPos)
+                    }
+                }
+
+                val freqs = data.frequenciesHz
+                val fMin = freqs.first().toDouble()
+                val fMax = freqs.last().toDouble()
+                val fSpan = max(1.0, fMax - fMin)
+
+                // Vertical frequency grid & short ticks
+                val xTargetTicks = (plotW / 68.dp.toPx()).toInt().coerceIn(3, 8)
+                val xTickFreqs = ChartMath.computeGridTicks(fMin, fMax, xTargetTicks)
+                val xTickY = if (hasResonanceLabels) topPad + plotH + 20.dp.toPx() else topPad + plotH + 2.dp.toPx()
+                val xGridCoords = ArrayList<Float>(xTickFreqs.size)
+                val xLabels = ArrayList<CachedTickLabel>(xTickFreqs.size)
+                var lastXLabelEnd = Float.NEGATIVE_INFINITY
+                for (f in xTickFreqs) {
+                    val x = (leftPad + ((f - fMin) / fSpan) * plotW).toFloat()
+                    if (x in (leftPad - 1f)..(leftPad + plotW + 1f)) {
+                        xGridCoords.add(x)
+                        val tickMeasured = textMeasurer.measure(RfFormatters.formatFreqShort(f), labelStyle)
+                        val tx = (x - tickMeasured.size.width / 2f).coerceIn(2f, size.width - tickMeasured.size.width - 2f)
+                        if (tx >= lastXLabelEnd + 4.dp.toPx()) {
+                            xLabels.add(CachedTickLabel(x, tickMeasured, Offset(tx, xTickY)))
+                            lastXLabelEnd = tx + tickMeasured.size.width
+                        }
+                    }
+                }
+
+                // Horizontal grid & left axis ticks
+                val yTargetTicks = (plotH / 34.dp.toPx()).toInt().coerceIn(4, 7)
+                val primaryRange = leftRange ?: rightRange
+                val yGridCoords = ArrayList<Float>()
+                val leftLabels = ArrayList<CachedTickLabel>()
+                if (primaryRange != null) {
+                    val spanP = primaryRange.max - primaryRange.min
+                    val yTicks = ChartMath.computeGridTicks(primaryRange.min, primaryRange.max, yTargetTicks)
+                    for (valTick in yTicks) {
+                        val y = (topPad + plotH - ((valTick - primaryRange.min) / spanP) * plotH).toFloat()
+                        if (y in (topPad - 1f)..(topPad + plotH + 1f)) {
+                            yGridCoords.add(y)
+                            if (leftRange != null) {
+                                val txt = ChartMath.formatAxisTick(valTick, spanP)
+                                val m = textMeasurer.measure(txt, labelStyle)
+                                leftLabels.add(
+                                    CachedTickLabel(
+                                        y,
+                                        m,
+                                        Offset(
+                                            (leftPad - m.size.width - 3.dp.toPx()).coerceAtLeast(1f),
+                                            (y - m.size.height / 2f).coerceIn(topPad - 4f, topPad + plotH - m.size.height),
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Right axis ticks
+                val rightLabels = ArrayList<CachedTickLabel>()
+                if (rightRange != null) {
+                    val spanR = rightRange.max - rightRange.min
+                    val rightTicks = ChartMath.computeGridTicks(rightRange.min, rightRange.max, yTargetTicks)
+                    for (valTick in rightTicks) {
+                        val y = (topPad + plotH - ((valTick - rightRange.min) / spanR) * plotH).toFloat()
+                        if (y in (topPad - 1f)..(topPad + plotH + 1f)) {
+                            val txt = ChartMath.formatAxisTick(valTick, spanR)
+                            val m = textMeasurer.measure(txt, rightLabelStyle)
+                            rightLabels.add(
+                                CachedTickLabel(
+                                    y,
+                                    m,
+                                    Offset(
+                                        (leftPad + plotW + 3.dp.toPx()).coerceAtMost(size.width - m.size.width - 1f),
+                                        (y - m.size.height / 2f).coerceIn(topPad - 4f, topPad + plotH - m.size.height),
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                // Prominent horizontal x-axis (y = 0) reference line(s)
+                val leftZeroY = leftRange?.let { ChartMath.normalizedZeroFraction(it) }
+                    ?.let { frac -> (topPad + plotH - frac * plotH).toFloat() }
+                    ?.takeIf { it in (topPad + 1.5f)..(topPad + plotH - 1.5f) }
+                val rightZeroY = rightRange?.let { ChartMath.normalizedZeroFraction(it) }
+                    ?.let { frac -> (topPad + plotH - frac * plotH).toFloat() }
+                    ?.takeIf { it in (topPad + 1.5f)..(topPad + plotH - 1.5f) }
+                val drawRightZero = rightZeroY != null && (leftZeroY == null || abs(rightZeroY - leftZeroY) > 2.dp.toPx())
+                val rightZeroDistinct = leftZeroY != null
+
+                val highlightXs = data.highlightsHz.mapNotNull { hlHz ->
+                    val hx = (leftPad + ((hlHz - fMin) / fSpan) * plotW).toFloat()
+                    hx.takeIf { it in leftPad..(leftPad + plotW) }
+                }
+
+                // Horizontal reference lines
+                val cachedRefLines = ArrayList<CachedRefLine>(data.horizontalRefLines.size)
+                for (refLine in data.horizontalRefLines) {
+                    val range = if (refLine.axis == AxisSide.RIGHT) rightRange else leftRange
+                    if (range == null || !refLine.value.isFinite()) continue
+                    val span = (range.max - range.min).coerceAtLeast(1e-12)
+                    val ry = (topPad + plotH - ((refLine.value - range.min) / span) * plotH).toFloat()
+                    if (ry in (topPad - 1f)..(topPad + plotH + 1f)) {
+                        var lblLayout: TextLayoutResult? = null
+                        var lblPos = Offset.Zero
+                        if (!refLine.label.isNullOrBlank()) {
+                            val refStyle = scaleBadgeStyle.copy(color = refLine.color, fontSize = 9.5.sp)
+                            val m = textMeasurer.measure(refLine.label, refStyle)
+                            val tx = if (refLine.axis == AxisSide.LEFT) {
+                                (leftPad + 4.dp.toPx()).coerceAtMost(leftPad + plotW - m.size.width - 2f)
+                            } else {
+                                (leftPad + plotW - m.size.width - 4.dp.toPx()).coerceAtLeast(leftPad + 2f)
+                            }
+                            val ty = (ry - m.size.height - 2.dp.toPx()).coerceAtLeast(topPad + 2f)
+                            lblLayout = m
+                            lblPos = Offset(tx, ty)
+                        }
+                        cachedRefLines.add(CachedRefLine(ry, refLine.color, lblLayout, lblPos))
+                    }
+                }
+
+                // Trace paths (reference behind live)
+                val cachedPaths = ArrayList<CachedTracePath>(data.series.size)
+                val orderedSeries = buildList(data.series.size) {
+                    data.series.forEach { if (it.isReference) add(it) }
+                    data.series.forEach { if (!it.isReference) add(it) }
+                }
+                for (trace in orderedSeries) {
+                    val range = if (trace.axis == AxisSide.RIGHT) rightRange else leftRange
+                    if (range == null) continue
+                    val seriesFreqs = trace.frequenciesHz ?: freqs
+                    val span = (range.max - range.min).coerceAtLeast(1e-12)
+                    val path = Path()
+                    var started = false
+                    val count = minOf(seriesFreqs.size, trace.values.size)
+                    for (i in 0 until count) {
+                        val v = trace.values[i]
+                        if (!v.isFinite()) {
+                            started = false
+                            continue
+                        }
+                        val x = (leftPad + ((seriesFreqs[i].toDouble() - fMin) / fSpan) * plotW).toFloat()
+                        val y = (topPad + plotH - ((v - range.min) / span) * plotH).toFloat()
+                        if (!started) {
+                            path.moveTo(x, y)
+                            started = true
+                        } else {
+                            path.lineTo(x, y)
+                        }
+                    }
+                    cachedPaths.add(
+                        CachedTracePath(
+                            path = path,
+                            color = trace.color,
+                            stroke = if (trace.isReference) refTraceStroke else liveTraceStroke,
+                        ),
+                    )
+                }
+
+                // Y-scale badges
+                val badgePadX = 3.dp.toPx()
+                val badgePadY = 1.dp.toPx()
+                val edgePad = 1.dp.toPx()
+                var leftBadgeRight = 0f
+                val leftBadge = if (!leftAxisScaleBadge.isNullOrBlank() && leftRange != null) {
+                    val isAuto = leftAxisScaleBadge.equals("Auto", ignoreCase = true)
+                    val style = if (isAuto) scaleBadgeStyle.copy(color = colors.textMuted) else scaleBadgeStyle
+                    val fill = if (isAuto) colors.surfaceVariant else colors.primaryAccent.copy(alpha = 0.16f)
+                    val border = if (isAuto) colors.surfaceBorder else colors.primaryAccent
+                    val m = textMeasurer.measure(leftAxisScaleBadge, style)
+                    val bw = m.size.width + badgePadX * 2f
+                    val bh = m.size.height + badgePadY * 2f
+                    leftBadgeRight = edgePad + bw
+                    CachedScaleBadge(
+                        fill = fill,
+                        border = border,
+                        topLeft = Offset(edgePad, edgePad),
+                        size = Size(bw, bh),
+                        measured = m,
+                        textTopLeft = Offset(edgePad + badgePadX, edgePad + badgePadY),
+                    )
+                } else {
+                    null
+                }
+
+                var rightBadgeLeft = size.width
+                val rightBadge = if (!rightAxisScaleBadge.isNullOrBlank() && rightRange != null) {
+                    val isAuto = rightAxisScaleBadge.equals("Auto", ignoreCase = true)
+                    val style = if (isAuto) scaleBadgeStyle.copy(color = colors.textMuted) else scaleBadgeStyle
+                    val fill = if (isAuto) colors.surfaceVariant else colors.primaryAccent.copy(alpha = 0.16f)
+                    val border = if (isAuto) colors.surfaceBorder else colors.primaryAccent
+                    val m = textMeasurer.measure(rightAxisScaleBadge, style)
+                    val bw = m.size.width + badgePadX * 2f
+                    val bh = m.size.height + badgePadY * 2f
+                    val bx = (size.width - bw - edgePad).coerceAtLeast(leftPad + 10f)
+                    rightBadgeLeft = bx
+                    CachedScaleBadge(
+                        fill = fill,
+                        border = border,
+                        topLeft = Offset(bx, edgePad),
+                        size = Size(bw, bh),
+                        measured = m,
+                        textTopLeft = Offset(bx + badgePadX, edgePad + badgePadY),
+                    )
+                } else {
+                    null
+                }
+
+                // Legend entries
+                val swatchW = 8.dp.toPx()
+                val swatchH = 3.dp.toPx()
+                val swatchGap = 10.dp.toPx()
+                val legendSpacing = 8.dp.toPx()
+                val swatchY = 7.dp.toPx()
+                val legendTextY = 2.dp.toPx()
+                var lx = max(leftPad + 2.dp.toPx(), leftBadgeRight + 4.dp.toPx())
+                val maxLegendX = (rightBadgeLeft - 4.dp.toPx()).coerceAtMost(size.width - 4.dp.toPx())
+                val legendEntries = mutableListOf<CachedLegendEntry>()
+                for (t in data.series) {
+                    if (t.isReference) continue
+                    val sideTag = if (t.axis == AxisSide.RIGHT) "R" else "L"
+                    val m = textMeasurer.measure("${t.label}($sideTag)", legendStyle)
+                    if (lx + swatchGap + m.size.width > maxLegendX) break
+                    legendEntries.add(
+                        CachedLegendEntry(
+                            color = t.color,
+                            swatchTopLeft = Offset(lx, swatchY),
+                            measured = m,
+                            textTopLeft = Offset(lx + swatchGap, legendTextY),
+                        ),
+                    )
+                    lx += swatchGap + m.size.width + legendSpacing
+                }
+                if (data.series.any { it.isReference }) {
+                    val m = textMeasurer.measure("Prev", legendStyle.copy(color = colors.traceCompare))
+                    if (lx + swatchGap + m.size.width <= maxLegendX) {
+                        legendEntries.add(
+                            CachedLegendEntry(
+                                color = colors.traceCompare,
+                                swatchTopLeft = Offset(lx, swatchY),
+                                measured = m,
+                                textTopLeft = Offset(lx + swatchGap, legendTextY),
+                            ),
+                        )
+                    }
+                }
+
+                // Detected resonance points & pills
+                val padH = 3.dp.toPx()
+                val padV = 0.5.dp.toPx()
+                val pillY = topPad + plotH + 4.5.dp.toPx()
+                val resPoints = mutableListOf<CachedResonancePoint>()
+                val pendingPills = mutableListOf<MeasuredResonancePill>()
+                val firstSeries = data.series.firstOrNull()
+                for (res in resonances.sortedBy { it.index }) {
+                    val idx = res.index
+                    if (idx !in freqs.indices) continue
+                    val rx = (leftPad + ((freqs[idx].toDouble() - fMin) / fSpan) * plotW).toFloat()
+                    var seriesY: Float? = null
+                    if (firstSeries != null && idx < firstSeries.values.size) {
+                        val range = if (firstSeries.axis == AxisSide.RIGHT) rightRange else leftRange
+                        val v = firstSeries.values[idx]
+                        if (range != null && v.isFinite()) {
+                            val span = (range.max - range.min).coerceAtLeast(1e-12)
+                            val ry = (topPad + plotH - ((v - range.min) / span) * plotH).toFloat()
+                            if (ry in topPad..(topPad + plotH)) {
+                                seriesY = ry
+                            }
+                        }
+                    }
+                    resPoints.add(CachedResonancePoint(rx, seriesY))
+                    if (res.label.isNotEmpty()) {
+                        val m = textMeasurer.measure(res.label, resonanceLabelStyle)
+                        pendingPills.add(
+                            MeasuredResonancePill(
+                                rx = rx,
+                                measured = m,
+                                pillW = m.size.width + padH * 2f,
+                                pillH = m.size.height + padV * 2f,
+                            ),
+                        )
+                    }
+                }
+                val placedPills = ChartMath.placeHorizontalPills(
+                    pills = pendingPills.map { HorizontalPillInput(anchorX = it.rx, width = it.pillW) },
+                    minX = leftPad + 1f,
+                    maxX = leftPad + plotW - 1f,
+                    gapPx = 3.dp.toPx(),
+                )
+                val diamondBotR = 3.8.dp.toPx()
+                val diamondPtR = 4.2.dp.toPx()
+                val leaderThreshPx = 4.dp.toPx()
+                val leaderStartOffset = 3.dp.toPx()
+                val leaderInset = 3.dp.toPx()
+                val leaderStrokePx = 0.8.dp.toPx()
+                val hlStrokePx = 1.2.dp.toPx()
+                val resLineStrokePx = 1.dp.toPx()
+
+                onDrawBehind {
+                    drawRect(
+                        color = colors.chartBorder,
+                        topLeft = Offset(leftPad, topPad),
+                        size = Size(plotW, plotH),
+                        style = borderStroke,
+                    )
+
+                    // Vertical grid
+                    for (x in xGridCoords) {
+                        drawLine(
+                            color = colors.chartGrid,
+                            start = Offset(x, topPad),
+                            end = Offset(x, topPad + plotH),
+                            strokeWidth = gridStrokePx,
+                        )
+                    }
+                    for (lbl in xLabels) {
+                        drawText(textLayoutResult = lbl.measured, topLeft = lbl.topLeft)
+                    }
+
+                    // Horizontal grid & axis ticks
+                    for (y in yGridCoords) {
+                        drawLine(
+                            color = colors.chartGrid,
+                            start = Offset(leftPad, y),
+                            end = Offset(leftPad + plotW, y),
+                            strokeWidth = gridStrokePx,
+                        )
+                    }
+                    for (lbl in leftLabels) {
+                        drawText(textLayoutResult = lbl.measured, topLeft = lbl.topLeft)
+                    }
+                    for (lbl in rightLabels) {
+                        drawText(textLayoutResult = lbl.measured, topLeft = lbl.topLeft)
+                    }
+
+                    // Zero axes
+                    if (leftZeroY != null) {
+                        drawLine(
+                            color = colors.chartZeroAxis,
+                            start = Offset(leftPad, leftZeroY),
+                            end = Offset(leftPad + plotW, leftZeroY),
+                            strokeWidth = zeroStrokePx,
+                        )
+                    }
+                    if (drawRightZero && rightZeroY != null) {
+                        drawLine(
+                            color = if (rightZeroDistinct) colors.chartRightAxisText.copy(alpha = 0.70f) else colors.chartZeroAxis,
+                            start = Offset(leftPad, rightZeroY),
+                            end = Offset(leftPad + plotW, rightZeroY),
+                            strokeWidth = zeroStrokePx,
+                            pathEffect = if (rightZeroDistinct) DASH_10_5 else null,
+                        )
+                    }
+
+                    // Highlight vertical lines
+                    for (hx in highlightXs) {
+                        drawLine(
+                            color = colors.marker1.copy(alpha = 0.55f),
+                            start = Offset(hx, topPad),
+                            end = Offset(hx, topPad + plotH),
+                            strokeWidth = hlStrokePx,
+                            pathEffect = DASH_6_5,
+                        )
+                    }
+
+                    // Clipped reference lines & traces
+                    clipRect(
+                        left = leftPad,
+                        top = topPad,
+                        right = leftPad + plotW,
+                        bottom = topPad + plotH,
+                    ) {
+                        for (ref in cachedRefLines) {
+                            drawLine(
+                                color = ref.color,
+                                start = Offset(leftPad, ref.y),
+                                end = Offset(leftPad + plotW, ref.y),
+                                strokeWidth = refStrokePx,
+                                pathEffect = DASH_8_6,
+                            )
+                            ref.labelLayout?.let { drawText(it, topLeft = ref.labelPos) }
+                        }
+                        for (tp in cachedPaths) {
+                            drawPath(path = tp.path, color = tp.color, style = tp.stroke)
+                        }
+                    }
+
+                    // Scale badges
+                    leftBadge?.let { b ->
+                        drawRoundRect(color = b.fill, topLeft = b.topLeft, size = b.size, cornerRadius = corner3)
+                        drawRoundRect(
+                            color = b.border,
+                            topLeft = b.topLeft,
+                            size = b.size,
+                            cornerRadius = corner3,
+                            style = badgeBorderStroke,
+                        )
+                        drawText(b.measured, topLeft = b.textTopLeft)
+                    }
+                    rightBadge?.let { b ->
+                        drawRoundRect(color = b.fill, topLeft = b.topLeft, size = b.size, cornerRadius = corner3)
+                        drawRoundRect(
+                            color = b.border,
+                            topLeft = b.topLeft,
+                            size = b.size,
+                            cornerRadius = corner3,
+                            style = badgeBorderStroke,
+                        )
+                        drawText(b.measured, topLeft = b.textTopLeft)
+                    }
+
+                    // Legend
+                    for (entry in legendEntries) {
+                        drawRect(
+                            color = entry.color,
+                            topLeft = entry.swatchTopLeft,
+                            size = Size(swatchW, swatchH),
+                        )
+                        drawText(textLayoutResult = entry.measured, topLeft = entry.textTopLeft)
+                    }
+
+                    // Resonance lines & diamonds
+                    for (pt in resPoints) {
+                        drawLine(
+                            color = colors.secondaryAccent.copy(alpha = 0.45f),
+                            start = Offset(pt.rx, topPad),
+                            end = Offset(pt.rx, topPad + plotH),
+                            strokeWidth = resLineStrokePx,
+                            pathEffect = RES_DOT_3_5,
+                        )
+                        drawDiamond(
+                            center = Offset(pt.rx, topPad + plotH),
+                            radius = diamondBotR,
+                            fill = colors.secondaryAccent,
+                            stroke = colors.chartBg,
+                            strokeStyle = diamondStroke,
+                        )
+                        pt.seriesY?.let { ry ->
+                            drawDiamond(
+                                center = Offset(pt.rx, ry),
+                                radius = diamondPtR,
+                                fill = colors.secondaryAccent,
+                                stroke = colors.chartBg,
+                                strokeStyle = diamondStroke,
+                            )
+                        }
+                    }
+
+                    // Resonance pills
+                    for (placed in placedPills) {
+                        val pill = pendingPills[placed.index]
+                        val pillX = placed.left
+                        if (abs((pillX + pill.pillW / 2f) - pill.rx) > leaderThreshPx) {
+                            drawLine(
+                                color = colors.secondaryAccent.copy(alpha = 0.65f),
+                                start = Offset(pill.rx, topPad + plotH + leaderStartOffset),
+                                end = Offset(
+                                    pill.rx.coerceIn(pillX + leaderInset, pillX + pill.pillW - leaderInset),
+                                    pillY,
+                                ),
+                                strokeWidth = leaderStrokePx,
+                            )
+                        }
+                        drawRoundRect(
+                            color = colors.surfaceVariant,
+                            topLeft = Offset(pillX, pillY),
+                            size = Size(pill.pillW, pill.pillH),
+                            cornerRadius = corner3,
+                        )
+                        drawRoundRect(
+                            color = colors.surfaceBorder,
+                            topLeft = Offset(pillX, pillY),
+                            size = Size(pill.pillW, pill.pillH),
+                            cornerRadius = corner3,
+                            style = badgeBorderStroke,
+                        )
+                        drawText(textLayoutResult = pill.measured, topLeft = Offset(pillX + padH, pillY + padV))
+                    }
+                }
+            },
+    )
+}
+
+@Composable
+private fun CartesianMarkerOverlay(
+    data: CartesianChartData,
+    leftRange: AxisRange?,
+    rightRange: AxisRange?,
+    hasResonanceLabels: Boolean,
+    markers: List<ChartMarker>,
+    activeMarkerId: Int,
+    draggingMarkerId: Int?,
+    colors: VnaColorPalette,
+    textMeasurer: TextMeasurer,
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
         val leftPad = if (leftRange != null) 38.dp.toPx() else 6.dp.toPx()
         val rightPad = if (rightRange != null) 38.dp.toPx() else 6.dp.toPx()
         val topPad = 20.dp.toPx()
-        val hasResonanceLabels = data != null &&
-            data.frequenciesHz.isNotEmpty() &&
-            resonances.any { it.index in data.frequenciesHz.indices && it.label.isNotEmpty() }
         val bottomPad = if (hasResonanceLabels) 35.dp.toPx() else 20.dp.toPx()
         val plotW = (size.width - leftPad - rightPad).coerceAtLeast(10f)
         val plotH = (size.height - topPad - bottomPad).coerceAtLeast(10f)
-
-        drawRect(
-            color = colors.chartBorder,
-            topLeft = Offset(leftPad, topPad),
-            size = Size(plotW, plotH),
-            style = Stroke(width = 1.dp.toPx()),
-        )
-
-        if (data == null || data.frequenciesHz.isEmpty() || data.series.isEmpty()) {
-            val measured = textMeasurer.measure(data?.emptyMessage ?: "No sweep data", emptyStyle)
-            drawText(
-                textLayoutResult = measured,
-                topLeft = Offset(
-                    x = (leftPad + (plotW - measured.size.width) / 2f).coerceAtLeast(4f),
-                    y = topPad + (plotH - measured.size.height) / 2f,
-                ),
-            )
-            return@Canvas
-        }
 
         val freqs = data.frequenciesHz
         val fMin = freqs.first().toDouble()
         val fMax = freqs.last().toDouble()
         val fSpan = max(1.0, fMax - fMin)
 
-        // Vertical frequency grid & short ticks (round multiples of 10/20/50/100...)
-        val xTargetTicks = (plotW / 68.dp.toPx()).toInt().coerceIn(3, 8)
-        val xTickFreqs = ChartMath.computeGridTicks(fMin, fMax, xTargetTicks)
-        val xTickY = if (hasResonanceLabels) topPad + plotH + 20.dp.toPx() else topPad + plotH + 2.dp.toPx()
-        var lastXLabelEnd = Float.NEGATIVE_INFINITY
-        for (f in xTickFreqs) {
-            val x = (leftPad + ((f - fMin) / fSpan) * plotW).toFloat()
-            if (x in (leftPad - 1f)..(leftPad + plotW + 1f)) {
-                drawLine(
-                    color = colors.chartGrid,
-                    start = Offset(x, topPad),
-                    end = Offset(x, topPad + plotH),
-                    strokeWidth = 1.dp.toPx(),
-                )
-                val tickMeasured = textMeasurer.measure(RfFormatters.formatFreqShort(f), labelStyle)
-                val tx = (x - tickMeasured.size.width / 2f).coerceIn(2f, size.width - tickMeasured.size.width - 2f)
-                if (tx >= lastXLabelEnd + 4.dp.toPx()) {
-                    drawText(
-                        textLayoutResult = tickMeasured,
-                        topLeft = Offset(tx, xTickY),
-                    )
-                    lastXLabelEnd = tx + tickMeasured.size.width
-                }
-            }
-        }
+        val ringStroke = Stroke(width = 1.2.dp.toPx())
+        val highlightStroke = Stroke(width = 1.2.dp.toPx())
+        val corner4 = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+        val padH = 4.dp.toPx()
+        val padV = 1.5.dp.toPx()
+        val pillY = topPad + 2.dp.toPx()
+        val dotRHi = 4.2.dp.toPx()
+        val dotRLo = 3.2.dp.toPx()
+        val lineWHi = 1.6.dp.toPx()
+        val lineWLo = 1.1.dp.toPx()
 
-        // Horizontal grid & left axis ticks (round multiples of 10/20/50/100...)
-        val yTargetTicks = (plotH / 34.dp.toPx()).toInt().coerceIn(4, 7)
-        val primaryRange = leftRange ?: rightRange
-        if (primaryRange != null) {
-            val spanP = primaryRange.max - primaryRange.min
-            val yTicks = ChartMath.computeGridTicks(primaryRange.min, primaryRange.max, yTargetTicks)
-            for (valTick in yTicks) {
-                val y = (topPad + plotH - ((valTick - primaryRange.min) / spanP) * plotH).toFloat()
-                if (y in (topPad - 1f)..(topPad + plotH + 1f)) {
-                    drawLine(
-                        color = colors.chartGrid,
-                        start = Offset(leftPad, y),
-                        end = Offset(leftPad + plotW, y),
-                        strokeWidth = 1.dp.toPx(),
-                    )
-                    if (leftRange != null) {
-                        val txt = ChartMath.formatAxisTick(valTick, spanP)
-                        val m = textMeasurer.measure(txt, labelStyle)
-                        drawText(
-                            textLayoutResult = m,
-                            topLeft = Offset(
-                                (leftPad - m.size.width - 3.dp.toPx()).coerceAtLeast(1f),
-                                (y - m.size.height / 2f).coerceIn(topPad - 4f, topPad + plotH - m.size.height),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Right axis ticks (round multiples of 10/20/50/100...)
-        if (rightRange != null) {
-            val spanR = rightRange.max - rightRange.min
-            val rightTicks = ChartMath.computeGridTicks(rightRange.min, rightRange.max, yTargetTicks)
-            for (valTick in rightTicks) {
-                val y = (topPad + plotH - ((valTick - rightRange.min) / spanR) * plotH).toFloat()
-                if (y in (topPad - 1f)..(topPad + plotH + 1f)) {
-                    val txt = ChartMath.formatAxisTick(valTick, spanR)
-                    val m = textMeasurer.measure(txt, rightLabelStyle)
-                    drawText(
-                        textLayoutResult = m,
-                        topLeft = Offset(
-                            (leftPad + plotW + 3.dp.toPx()).coerceAtMost(size.width - m.size.width - 1f),
-                            (y - m.size.height / 2f).coerceIn(topPad - 4f, topPad + plotH - m.size.height),
-                        ),
-                    )
-                }
-            }
-        }
-
-        // Prominent horizontal x-axis (y = 0) reference line(s)
-        val leftZeroY = leftRange?.let { ChartMath.normalizedZeroFraction(it) }
-            ?.let { frac -> (topPad + plotH - frac * plotH).toFloat() }
-            ?.takeIf { it in (topPad + 1.5f)..(topPad + plotH - 1.5f) }
-        val rightZeroY = rightRange?.let { ChartMath.normalizedZeroFraction(it) }
-            ?.let { frac -> (topPad + plotH - frac * plotH).toFloat() }
-            ?.takeIf { it in (topPad + 1.5f)..(topPad + plotH - 1.5f) }
-
-        if (leftZeroY != null) {
-            drawLine(
-                color = colors.chartZeroAxis,
-                start = Offset(leftPad, leftZeroY),
-                end = Offset(leftPad + plotW, leftZeroY),
-                strokeWidth = 1.4.dp.toPx(),
-            )
-        }
-        if (rightZeroY != null && (leftZeroY == null || abs(rightZeroY - leftZeroY) > 2.dp.toPx())) {
-            val distinctFromLeft = leftZeroY != null
-            drawLine(
-                color = if (distinctFromLeft) colors.chartRightAxisText.copy(alpha = 0.70f) else colors.chartZeroAxis,
-                start = Offset(leftPad, rightZeroY),
-                end = Offset(leftPad + plotW, rightZeroY),
-                strokeWidth = 1.4.dp.toPx(),
-                pathEffect = if (distinctFromLeft) PathEffect.dashPathEffect(floatArrayOf(10f, 5f), 0f) else null,
-            )
-        }
-
-        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
-        for (hlHz in data.highlightsHz) {
-            val hx = (leftPad + ((hlHz - fMin) / fSpan) * plotW).toFloat()
-            if (hx in leftPad..(leftPad + plotW)) {
-                drawLine(
-                    color = colors.marker1.copy(alpha = 0.55f),
-                    start = Offset(hx, topPad),
-                    end = Offset(hx, topPad + plotH),
-                    strokeWidth = 1.2.dp.toPx(),
-                    pathEffect = dashEffect,
-                )
-            }
-        }
-
-        // Clipped traces
-        clipRect(
-            left = leftPad,
-            top = topPad,
-            right = leftPad + plotW,
-            bottom = topPad + plotH,
-        ) {
-            for (refLine in data.horizontalRefLines) {
-                val range = if (refLine.axis == AxisSide.RIGHT) rightRange else leftRange
-                if (range == null || !refLine.value.isFinite()) continue
-                val span = (range.max - range.min).coerceAtLeast(1e-12)
-                val ry = (topPad + plotH - ((refLine.value - range.min) / span) * plotH).toFloat()
-                if (ry in (topPad - 1f)..(topPad + plotH + 1f)) {
-                    drawLine(
-                        color = refLine.color,
-                        start = Offset(leftPad, ry),
-                        end = Offset(leftPad + plotW, ry),
-                        strokeWidth = 1.3.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
-                    )
-                    if (!refLine.label.isNullOrBlank()) {
-                        val refStyle = scaleBadgeStyle.copy(color = refLine.color, fontSize = 9.5.sp)
-                        val m = textMeasurer.measure(refLine.label, refStyle)
-                        val tx = if (refLine.axis == AxisSide.LEFT) {
-                            (leftPad + 4.dp.toPx()).coerceAtMost(leftPad + plotW - m.size.width - 2f)
-                        } else {
-                            (leftPad + plotW - m.size.width - 4.dp.toPx()).coerceAtLeast(leftPad + 2f)
-                        }
-                        val ty = (ry - m.size.height - 2.dp.toPx()).coerceAtLeast(topPad + 2f)
-                        drawText(m, topLeft = Offset(tx, ty))
-                    }
-                }
-            }
-
-            val refSeries = data.series.filter { it.isReference }
-            val liveSeries = data.series.filter { !it.isReference }
-            for (trace in refSeries + liveSeries) {
-                val range = if (trace.axis == AxisSide.RIGHT) rightRange else leftRange
-                if (range == null) continue
-                val seriesFreqs = trace.frequenciesHz ?: freqs
-                val span = (range.max - range.min).coerceAtLeast(1e-12)
-                val path = Path()
-                var started = false
-                val count = minOf(seriesFreqs.size, trace.values.size)
-                for (i in 0 until count) {
-                    val v = trace.values[i]
-                    if (!v.isFinite()) {
-                        started = false
-                        continue
-                    }
-                    val x = (leftPad + ((seriesFreqs[i].toDouble() - fMin) / fSpan) * plotW).toFloat()
-                    val y = (topPad + plotH - ((v - range.min) / span) * plotH).toFloat()
-                    if (!started) {
-                        path.moveTo(x, y)
-                        started = true
-                    } else {
-                        path.lineTo(x, y)
-                    }
-                }
-                drawPath(
-                    path = path,
-                    color = trace.color,
-                    style = Stroke(width = if (trace.isReference) 1.6.dp.toPx() else 2.0.dp.toPx()),
-                )
-            }
-        }
-
-        // Y-scale badges (subtle surface tint for "Auto", highlighted accent for locked scales)
-        var leftBadgeRight = 0f
-        if (!leftAxisScaleBadge.isNullOrBlank() && leftRange != null) {
-            val isAuto = leftAxisScaleBadge.equals("Auto", ignoreCase = true)
-            val style = if (isAuto) scaleBadgeStyle.copy(color = colors.textMuted) else scaleBadgeStyle
-            val fill = if (isAuto) colors.surfaceVariant else colors.primaryAccent.copy(alpha = 0.16f)
-            val border = if (isAuto) colors.surfaceBorder else colors.primaryAccent
-            val m = textMeasurer.measure(leftAxisScaleBadge, style)
-            val padX = 3.dp.toPx()
-            val padY = 1.dp.toPx()
-            val bw = m.size.width + padX * 2f
-            val bh = m.size.height + padY * 2f
-            drawRoundRect(
-                color = fill,
-                topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-            )
-            drawRoundRect(
-                color = border,
-                topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                style = Stroke(width = 0.8.dp.toPx()),
-            )
-            drawText(m, topLeft = Offset(1.dp.toPx() + padX, 1.dp.toPx() + padY))
-            leftBadgeRight = 1.dp.toPx() + bw
-        }
-
-        var rightBadgeLeft = size.width
-        if (!rightAxisScaleBadge.isNullOrBlank() && rightRange != null) {
-            val isAuto = rightAxisScaleBadge.equals("Auto", ignoreCase = true)
-            val style = if (isAuto) scaleBadgeStyle.copy(color = colors.textMuted) else scaleBadgeStyle
-            val fill = if (isAuto) colors.surfaceVariant else colors.primaryAccent.copy(alpha = 0.16f)
-            val border = if (isAuto) colors.surfaceBorder else colors.primaryAccent
-            val m = textMeasurer.measure(rightAxisScaleBadge, style)
-            val padX = 3.dp.toPx()
-            val padY = 1.dp.toPx()
-            val bw = m.size.width + padX * 2f
-            val bh = m.size.height + padY * 2f
-            val bx = (size.width - bw - 1.dp.toPx()).coerceAtLeast(leftPad + 10f)
-            drawRoundRect(
-                color = fill,
-                topLeft = Offset(bx, 1.dp.toPx()),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-            )
-            drawRoundRect(
-                color = border,
-                topLeft = Offset(bx, 1.dp.toPx()),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                style = Stroke(width = 0.8.dp.toPx()),
-            )
-            drawText(m, topLeft = Offset(bx + padX, 1.dp.toPx() + padY))
-            rightBadgeLeft = bx
-        }
-
-        // Legend along top
-        var lx = max(leftPad + 2.dp.toPx(), leftBadgeRight + 4.dp.toPx())
-        val maxLegendX = (rightBadgeLeft - 4.dp.toPx()).coerceAtMost(size.width - 4.dp.toPx())
-        for (t in data.series.filter { !it.isReference }) {
-            val sideTag = if (t.axis == AxisSide.RIGHT) "R" else "L"
-            val text = "${t.label}($sideTag)"
-            val m = textMeasurer.measure(text, legendStyle)
-            if (lx + 10.dp.toPx() + m.size.width > maxLegendX) break
-            drawRect(
-                color = t.color,
-                topLeft = Offset(lx, 7.dp.toPx()),
-                size = Size(8.dp.toPx(), 3.dp.toPx()),
-            )
-            drawText(
-                textLayoutResult = m,
-                topLeft = Offset(lx + 10.dp.toPx(), 2.dp.toPx()),
-            )
-            lx += 10.dp.toPx() + m.size.width + 8.dp.toPx()
-        }
-        if (data.series.any { it.isReference }) {
-            val m = textMeasurer.measure("Prev", legendStyle.copy(color = colors.traceCompare))
-            if (lx + 10.dp.toPx() + m.size.width <= maxLegendX) {
-                drawRect(
-                    color = colors.traceCompare,
-                    topLeft = Offset(lx, 7.dp.toPx()),
-                    size = Size(8.dp.toPx(), 3.dp.toPx()),
-                )
-                drawText(
-                    textLayoutResult = m,
-                    topLeft = Offset(lx + 10.dp.toPx(), 2.dp.toPx()),
-                )
-            }
-        }
-
-        // Detected resonance points
-        val resDotEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 5f), 0f)
-        val padH = 3.dp.toPx()
-        val padV = 0.5.dp.toPx()
-        val pillY = topPad + plotH + 4.5.dp.toPx()
-        data class MeasuredResonancePill(
-            val rx: Float,
-            val measured: androidx.compose.ui.text.TextLayoutResult,
-            val pillW: Float,
-            val pillH: Float,
-        )
-        val pendingPills = mutableListOf<MeasuredResonancePill>()
-        for (res in resonances.sortedBy { it.index }) {
-            val idx = res.index
-            if (idx !in freqs.indices) continue
-            val rx = (leftPad + ((freqs[idx].toDouble() - fMin) / fSpan) * plotW).toFloat()
-            drawLine(
-                color = colors.secondaryAccent.copy(alpha = 0.45f),
-                start = Offset(rx, topPad),
-                end = Offset(rx, topPad + plotH),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = resDotEffect,
-            )
-
-            // Diamond centered on the bottom plot border
-            drawDiamond(
-                center = Offset(rx, topPad + plotH),
-                radius = 3.8.dp.toPx(),
-                fill = colors.secondaryAccent,
-                stroke = colors.chartBg,
-            )
-
-            // Diamond on primary series point if finite
-            val firstSeries = data.series.firstOrNull()
-            if (firstSeries != null && idx < firstSeries.values.size) {
-                val range = if (firstSeries.axis == AxisSide.RIGHT) rightRange else leftRange
-                val v = firstSeries.values[idx]
-                if (range != null && v.isFinite()) {
-                    val span = (range.max - range.min).coerceAtLeast(1e-12)
-                    val ry = (topPad + plotH - ((v - range.min) / span) * plotH).toFloat()
-                    if (ry in topPad..(topPad + plotH)) {
-                        drawDiamond(
-                            center = Offset(rx, ry),
-                            radius = 4.2.dp.toPx(),
-                            fill = colors.secondaryAccent,
-                            stroke = colors.chartBg,
-                        )
-                    }
-                }
-            }
-
-            if (res.label.isNotEmpty()) {
-                val m = textMeasurer.measure(res.label, resonanceLabelStyle)
-                pendingPills.add(
-                    MeasuredResonancePill(
-                        rx = rx,
-                        measured = m,
-                        pillW = m.size.width + padH * 2f,
-                        pillH = m.size.height + padV * 2f,
-                    ),
-                )
-            }
-        }
-
-        val placedPills = ChartMath.placeHorizontalPills(
-            pills = pendingPills.map { HorizontalPillInput(anchorX = it.rx, width = it.pillW) },
-            minX = leftPad + 1f,
-            maxX = leftPad + plotW - 1f,
-            gapPx = 3.dp.toPx(),
-        )
-        for (placed in placedPills) {
-            val pill = pendingPills[placed.index]
-            val pillX = placed.left
-            if (abs((pillX + pill.pillW / 2f) - pill.rx) > 4.dp.toPx()) {
-                drawLine(
-                    color = colors.secondaryAccent.copy(alpha = 0.65f),
-                    start = Offset(pill.rx, topPad + plotH + 3.dp.toPx()),
-                    end = Offset(
-                        pill.rx.coerceIn(pillX + 3.dp.toPx(), pillX + pill.pillW - 3.dp.toPx()),
-                        pillY,
-                    ),
-                    strokeWidth = 0.8.dp.toPx(),
-                )
-            }
-            drawRoundRect(
-                color = colors.surfaceVariant,
-                topLeft = Offset(pillX, pillY),
-                size = Size(pill.pillW, pill.pillH),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-            )
-            drawRoundRect(
-                color = colors.surfaceBorder,
-                topLeft = Offset(pillX, pillY),
-                size = Size(pill.pillW, pill.pillH),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                style = Stroke(width = 0.8.dp.toPx()),
-            )
-            drawText(
-                textLayoutResult = pill.measured,
-                topLeft = Offset(pillX + padH, pillY + padV),
-            )
-        }
-
-        // Draw markers (inactive first, active/dragged on top)
         val orderedMarkers = markers.sortedBy { if (it.id == activeMarkerId || it.id == draggingMarkerId) 1 else 0 }
 
         for (marker in orderedMarkers) {
@@ -746,11 +987,13 @@ fun CartesianChart(
                 color = marker.color,
                 start = Offset(mx, topPad),
                 end = Offset(mx, topPad + plotH),
-                strokeWidth = if (isHighlighted) 1.6.dp.toPx() else 1.1.dp.toPx(),
-                pathEffect = dashEffect,
+                strokeWidth = if (isHighlighted) lineWHi else lineWLo,
+                pathEffect = DASH_6_5,
             )
 
-            for (trace in data.series.filter { !it.isReference }) {
+            val dotR = if (isHighlighted) dotRHi else dotRLo
+            for (trace in data.series) {
+                if (trace.isReference) continue
                 val range = if (trace.axis == AxisSide.RIGHT) rightRange else leftRange
                 if (range == null || idx >= trace.values.size) continue
                 val v = trace.values[idx]
@@ -758,21 +1001,12 @@ fun CartesianChart(
                 val span = (range.max - range.min).coerceAtLeast(1e-12)
                 val my = (topPad + plotH - ((v - range.min) / span) * plotH).toFloat()
                 if (my in topPad..(topPad + plotH)) {
-                    drawCircle(
-                        color = trace.color,
-                        radius = if (isHighlighted) 4.2.dp.toPx() else 3.2.dp.toPx(),
-                        center = Offset(mx, my),
-                    )
-                    drawCircle(
-                        color = colors.chartBg,
-                        radius = if (isHighlighted) 4.2.dp.toPx() else 3.2.dp.toPx(),
-                        center = Offset(mx, my),
-                        style = Stroke(width = 1.2.dp.toPx()),
-                    )
+                    drawCircle(color = trace.color, radius = dotR, center = Offset(mx, my))
+                    drawCircle(color = colors.chartBg, radius = dotR, center = Offset(mx, my), style = ringStroke)
                 }
             }
 
-            val badgeTextColor = if (marker.color.luminance() > 0.5f) Color(0xFF0F172A) else Color.White
+            val badgeTextColor = if (marker.color.luminance() > 0.5f) colors.onLightBadge else colors.onDarkBadge
             val badgeTextStyle = TextStyle(
                 color = badgeTextColor,
                 fontSize = 11.sp,
@@ -780,26 +1014,23 @@ fun CartesianChart(
                 fontFamily = FontFamily.Monospace,
             )
             val measured = textMeasurer.measure(marker.label, badgeTextStyle)
-            val padH = 4.dp.toPx()
-            val padV = 1.5.dp.toPx()
             val pillW = measured.size.width + padH * 2f
             val pillH = measured.size.height + padV * 2f
             val pillX = (mx - pillW / 2f).coerceIn(leftPad + 1f, leftPad + plotW - pillW - 1f)
-            val pillY = topPad + 2.dp.toPx()
 
             drawRoundRect(
                 color = marker.color,
                 topLeft = Offset(pillX, pillY),
                 size = Size(pillW, pillH),
-                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                cornerRadius = corner4,
             )
             if (isHighlighted) {
                 drawRoundRect(
                     color = colors.textPrimary,
                     topLeft = Offset(pillX, pillY),
                     size = Size(pillW, pillH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                    style = Stroke(width = 1.2.dp.toPx()),
+                    cornerRadius = corner4,
+                    style = highlightStroke,
                 )
             }
             drawText(
@@ -815,6 +1046,7 @@ private fun DrawScope.drawDiamond(
     radius: Float,
     fill: Color,
     stroke: Color,
+    strokeStyle: Stroke,
 ) {
     val path = Path().apply {
         moveTo(center.x, center.y - radius)
@@ -824,5 +1056,5 @@ private fun DrawScope.drawDiamond(
         close()
     }
     drawPath(path = path, color = fill)
-    drawPath(path = path, color = stroke, style = Stroke(width = 1.1.dp.toPx()))
+    drawPath(path = path, color = stroke, style = strokeStyle)
 }

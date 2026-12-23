@@ -1,12 +1,10 @@
 package com.minivna.tiny.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,13 +31,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,15 +46,16 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.byteneumann.minivnatinygui.R
 import com.minivna.tiny.dsp.CalibrationBlocks
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.transport.VirtualDut
 import com.minivna.tiny.ui.charts.ThermalHistoryChart
 import com.minivna.tiny.ui.components.BadgeTone
 import com.minivna.tiny.ui.components.PresetDropdownButton
 import com.minivna.tiny.ui.components.StatusBadge
+import com.minivna.tiny.ui.components.VnaAppIcon
+import com.minivna.tiny.ui.components.VnaConfirmDialog
 import com.minivna.tiny.ui.components.VnaSectionCard
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaBadgeShape
 import com.minivna.tiny.ui.theme.VnaButtonShape
 import com.minivna.tiny.ui.theme.VnaTheme
@@ -79,13 +79,15 @@ fun DeviceScreen(
     onClearThermalHistory: () -> Unit,
     onNavigateTab: (VnaTab) -> Unit,
     modifier: Modifier = Modifier,
+    isLandscape: Boolean = false,
 ) {
-    BoxWithConstraints(
+    var showClearThermalConfirm by remember { mutableStateOf(false) }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .padding(10.dp),
     ) {
-        val isLandscape = maxWidth > maxHeight
         if (isLandscape) {
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -121,7 +123,7 @@ fun DeviceScreen(
                 ) {
                     ThermalWarmupCard(
                         state = state,
-                        onClear = onClearThermalHistory,
+                        onClear = { showClearThermalConfirm = true },
                     )
                 }
             }
@@ -147,11 +149,25 @@ fun DeviceScreen(
                 )
                 ThermalWarmupCard(
                     state = state,
-                    onClear = onClearThermalHistory,
+                    onClear = { showClearThermalConfirm = true },
                 )
                 Spacer(Modifier.weight(1f))
             }
         }
+    }
+
+    if (showClearThermalConfirm) {
+        VnaConfirmDialog(
+            title = "Clear Thermal History",
+            message = "Remove all recorded warm-up temperature samples from the chart?",
+            confirmLabel = "Clear",
+            isDestructiveConfirm = true,
+            onConfirm = {
+                showClearThermalConfirm = false
+                onClearThermalHistory()
+            },
+            onDismiss = { showClearThermalConfirm = false },
+        )
     }
 }
 
@@ -167,7 +183,7 @@ private fun ConnectionSection(
 ) {
     val colors = VnaTheme.colors
     val connected = state.connectionKind != ConnectionKind.NONE
-    val connectGreen = if (colors.isDark) Color(0xFF10B981) else Color(0xFF059669)
+    val canQuery = !state.isScanning && state.continuousMode == null && !state.isMultiBandRunning
 
     VnaSectionCard {
         Row(
@@ -175,26 +191,11 @@ private fun ConnectionSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(7.dp)),
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_launcher_background),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Image(
-                    painter = painterResource(R.mipmap.ic_launcher_foreground),
-                    contentDescription = "miniVNA Tiny icon",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(scaleX = 1.45f, scaleY = 1.45f),
-                )
-            }
+            VnaAppIcon(
+                size = 28.dp,
+                cornerRadius = 7.dp,
+                contentDescription = "miniVNA Tiny icon",
+            )
             Text(
                 text = "miniVNA Tiny",
                 style = MaterialTheme.typography.titleLarge,
@@ -205,9 +206,9 @@ private fun ConnectionSection(
                 ConnectionKind.USB -> StatusBadge(text = "USB Connected", tone = BadgeTone.OK)
                 ConnectionKind.SIM -> StatusBadge(text = "Simulator Active", tone = BadgeTone.OK)
                 ConnectionKind.NONE -> {
-                    if (state.attachedUsbDevices.isNotEmpty()) {
+                    if (state.attachedUsbDeviceCount > 0) {
                         StatusBadge(
-                            text = if (state.attachedUsbDevices.size == 1) "USB VNA Ready" else "${state.attachedUsbDevices.size} USB Ready",
+                            text = if (state.attachedUsbDeviceCount == 1) "USB VNA Ready" else "${state.attachedUsbDeviceCount} USB Ready",
                             tone = BadgeTone.OK,
                         )
                     }
@@ -219,8 +220,8 @@ private fun ConnectionSection(
             if (!connected) {
                 TextButton(
                     onClick = onConnectSim,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(34.dp),
                 ) {
                     Text("Simulator", fontSize = 12.5.sp, color = colors.textMuted)
                 }
@@ -232,8 +233,8 @@ private fun ConnectionSection(
                 onClick = onConnectUsb,
                 shape = VnaButtonShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = connectGreen,
-                    contentColor = Color.White,
+                    containerColor = colors.actionPositive,
+                    contentColor = colors.onActionPositive,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -281,14 +282,14 @@ private fun ConnectionSection(
                 }
                 OutlinedButton(
                     onClick = onRefreshInfo,
-                    enabled = !state.isScanning,
+                    enabled = canQuery,
                     shape = VnaButtonShape,
                     modifier = Modifier.height(38.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Device Info",
+                        contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(" Refresh", fontSize = 13.sp)
@@ -312,7 +313,7 @@ private fun ConnectionSection(
                 )
                 Button(
                     onClick = onAutoCalSim,
-                    enabled = !state.isScanning,
+                    enabled = canQuery,
                     shape = VnaButtonShape,
                     modifier = Modifier.height(34.dp),
                     contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
@@ -428,8 +429,7 @@ private fun ThermalWarmupCard(
     val status = state.thermalStatus
     val stateColor = colors.thermalColor(status.state)
     val badgeText = when (status.state) {
-        ThermalState.UNKNOWN -> "Idle"
-        ThermalState.COLD -> "Cold"
+        ThermalState.UNKNOWN -> "Unknown"
         ThermalState.WARMING -> "Warming"
         ThermalState.READY -> "Ready"
         ThermalState.STABLE -> "Stable"
@@ -460,10 +460,10 @@ private fun ThermalWarmupCard(
                     onClick = onClear,
                     enabled = state.thermalHistory.isNotEmpty(),
                     shape = VnaButtonShape,
-                    modifier = Modifier.height(28.dp),
-                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 1.dp),
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
-                    Text("Clear", fontSize = 11.5.sp, maxLines = 1)
+                    Text("Clear", fontSize = 12.sp, maxLines = 1)
                 }
             }
         },
@@ -531,7 +531,7 @@ private fun ThermalWarmupCard(
                             .background(colors.thermalWarming),
                     )
                     Text(
-                        text = "K/min",
+                        text = "|K/min|",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = colors.thermalWarming,
@@ -629,7 +629,6 @@ private fun previewDeviceState(): VnaUiState {
         connectionKind = ConnectionKind.NONE,
         firmware = "miniVNA Tiny v2.3.14 (2024-05-12)",
         supplyV = 4.98,
-        tempC = history.last().tempC,
         thermalStatus = ThermalStability.evaluate(history),
         thermalHistory = history,
     )
@@ -642,6 +641,7 @@ private fun DeviceScreenPreview() {
         Surface(color = VnaTheme.colors.background) {
             DeviceScreen(
                 state = previewDeviceState(),
+                isLandscape = false,
                 onConnectUsb = {},
                 onConnectSim = {},
                 onDisconnect = {},
@@ -666,6 +666,7 @@ private fun DeviceScreenLandscapePreview() {
         Surface(color = VnaTheme.colors.background) {
             DeviceScreen(
                 state = previewDeviceState(),
+                isLandscape = true,
                 onConnectUsb = {},
                 onConnectSim = {},
                 onDisconnect = {},
@@ -686,6 +687,7 @@ private fun DeviceScreenLightPreview() {
         Surface(color = VnaTheme.colors.background) {
             DeviceScreen(
                 state = previewDeviceState(),
+                isLandscape = false,
                 onConnectUsb = {},
                 onConnectSim = {},
                 onDisconnect = {},

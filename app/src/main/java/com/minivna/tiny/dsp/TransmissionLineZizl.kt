@@ -70,6 +70,9 @@ object TransmissionLineZizl {
         k2: Double = 0.0,
         k0: Double = 0.0,
     ): TransmissionLineParams {
+        require(freqMHz.isFinite() && freqMHz > 0.0) { "Frequency must be positive and finite" }
+        require(z0Hf.isFinite() && z0Hf > 0.0) { "z0Hf must be positive and finite" }
+        require(vfHf.isFinite() && vfHf > 0.0 && vfHf <= 1.0) { "vfHf must be in (0, 1]" }
         val rDc = 2.0 * (k0 / 100.0 / TL_NEPER) * z0Hf
         val rHf = 2.0 * ((k1 / 100.0 / TL_NEPER) * sqrt(freqMHz)) * z0Hf
         val lHf = z0Hf / (TL_SL_FPS * vfHf)
@@ -84,7 +87,11 @@ object TransmissionLineZizl {
 
         val z0 = (rjwL / gjwC).sqrt()
         val gamma = (rjwL * gjwC).sqrt()
-        val correctedVf = w / (TL_SL_FPS * gamma.im)
+        val correctedVf = if (gamma.im.isFinite() && abs(gamma.im) > 1e-18) {
+            w / (TL_SL_FPS * gamma.im)
+        } else {
+            vfHf
+        }
         val lossDb = gamma.re * TL_NEPER * lenFt
 
         return TransmissionLineParams(
@@ -118,7 +125,7 @@ object TransmissionLineZizl {
             k2 = k2,
             k0 = k0,
         )
-        val alphaL = params.lossDb / TL_NEPER
+        val alphaL = (params.lossDb / TL_NEPER).coerceIn(-350.0, 350.0)
         val betaL = ((2.0 * PI * freqMHz) / (TL_SL * params.correctedVf)) * lenFt
 
         val cosB = cos(betaL)
@@ -171,8 +178,14 @@ object TransmissionLineZizl {
         k2: Double = 0.0,
         z0Ref: Complex = Complex(50.0, 0.0),
     ): S11SweepResult {
-        if (abs(lenFt) < 1e-12) return sweep
+        if (!lenFt.isFinite() || lenFt <= 0.0 ||
+            !z0Hf.isFinite() || z0Hf <= 0.0 ||
+            !vfHf.isFinite() || vfHf <= 0.0 || vfHf > 1.0
+        ) {
+            return sweep
+        }
         val deembedded = sweep.samples.map { s ->
+            if (s.frequencyHz <= 0L) return@map s
             val zDut = deembedImpedanceZizl(
                 zMeasured = Complex(s.r, s.x),
                 freqHz = s.frequencyHz.toDouble(),
@@ -183,12 +196,15 @@ object TransmissionLineZizl {
                 k2 = k2,
                 k0 = k0,
             )
+            if (!zDut.re.isFinite() || !zDut.im.isFinite()) return@map s
             val r = max(zDut.re, 0.0)
             val x = zDut.im
             val zMag = hypot(r, x)
             val zClean = Complex(r, x)
             val gammaRaw = (zClean - z0Ref) / (zClean + z0Ref)
+            if (!gammaRaw.re.isFinite() || !gammaRaw.im.isFinite()) return@map s
             val magRaw = gammaRaw.abs()
+            if (!magRaw.isFinite()) return@map s
             val mag = min(magRaw, 1.0)
             val phaseDeg = wrapPhase180(gammaRaw.argDeg())
             val returnLossDb = max(20.0 * log10(max(mag, 1e-6)), -120.0)

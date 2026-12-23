@@ -79,15 +79,17 @@ data class VnaColorPalette(
     val marker2: Color,
     val marker3: Color,
     val marker4: Color,
-    val markerCalloutBg: Color,
-    val markerCalloutText: Color,
+    // Action / contrast tokens
+    val actionPositive: Color,
+    val onActionPositive: Color,
+    val onLightBadge: Color,
+    val onDarkBadge: Color,
     // Badge tones
     val badgeOk: BadgePalette,
     val badgeWarn: BadgePalette,
     val badgeErr: BadgePalette,
     val badgeOff: BadgePalette,
-    // Thermal usability colormap (blue=cold, orange=warming, lime=ready, emerald=stable, red=cal drift warning)
-    val thermalCold: Color,
+    // Thermal usability colormap (orange=warming, lime=ready, emerald=stable, red=cal drift warning)
     val thermalWarming: Color,
     val thermalReady: Color,
     val thermalStable: Color,
@@ -102,7 +104,6 @@ data class VnaColorPalette(
 
     fun thermalColor(state: ThermalState): Color = when (state) {
         ThermalState.UNKNOWN -> textSubtle
-        ThermalState.COLD -> thermalCold
         ThermalState.WARMING -> thermalWarming
         ThermalState.READY -> thermalReady
         ThermalState.STABLE -> thermalStable
@@ -155,8 +156,10 @@ val DarkVnaPalette = VnaColorPalette(
     marker2 = Color(0xFF38BDF8),
     marker3 = Color(0xFFF472B6),
     marker4 = Color(0xFF34D399),
-    markerCalloutBg = Color(0xFF0F172A).copy(alpha = 0.94f),
-    markerCalloutText = Color(0xFFF8FAFC),
+    actionPositive = Color(0xFF10B981),
+    onActionPositive = Color.White,
+    onLightBadge = Color(0xFF0F172A),
+    onDarkBadge = Color.White,
     badgeOk = BadgePalette(
         bg = Color(0xFF064E3B),
         fg = Color(0xFF6EE7B7),
@@ -177,7 +180,6 @@ val DarkVnaPalette = VnaColorPalette(
         fg = Color(0xFF94A3B8),
         border = Color(0xFF334155),
     ),
-    thermalCold = Color(0xFF60A5FA),
     thermalWarming = Color(0xFFFB923C),
     thermalReady = Color(0xFFA3E635),
     thermalStable = Color(0xFF34D399),
@@ -230,8 +232,10 @@ val LightVnaPalette = VnaColorPalette(
     marker2 = Color(0xFF0284C7),
     marker3 = Color(0xFFDB2777),
     marker4 = Color(0xFF059669),
-    markerCalloutBg = Color(0xFFFFFFFF).copy(alpha = 0.96f),
-    markerCalloutText = Color(0xFF0F172A),
+    actionPositive = Color(0xFF059669),
+    onActionPositive = Color.White,
+    onLightBadge = Color(0xFF0F172A),
+    onDarkBadge = Color.White,
     badgeOk = BadgePalette(
         bg = Color(0xFFD1FAE5),
         fg = Color(0xFF065F46),
@@ -252,7 +256,6 @@ val LightVnaPalette = VnaColorPalette(
         fg = Color(0xFF334155),
         border = Color(0xFF94A3B8),
     ),
-    thermalCold = Color(0xFF1D4ED8),
     thermalWarming = Color(0xFFEA580C),
     thermalReady = Color(0xFF4D7C0F),
     thermalStable = Color(0xFF047857),

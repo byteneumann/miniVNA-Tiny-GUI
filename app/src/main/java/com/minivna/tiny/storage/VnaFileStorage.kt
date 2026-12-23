@@ -9,8 +9,11 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -26,7 +29,7 @@ enum class StorageMediaType(
     val extensionsHint: String,
 ) {
     SCREENSHOTS("Screenshots", ".png"),
-    SWEEP_EXPORTS("S11 / S21 Exports", ".csv, .s1p"),
+    SWEEP_EXPORTS("Sweep Exports", ".csv, .s1p"),
     CALIBRATION_EXPORTS("Calibration Exports", ".json"),
 }
 
@@ -48,7 +51,7 @@ data class StorageSettings(
 
     fun hasAnyCustom(): Boolean = StorageMediaType.entries.any(::isCustom)
 
-    fun pathFor(type: StorageMediaType): String {
+    fun pathFor(type: StorageMediaType, isScopedStorage: Boolean = true): String {
         val uri = treeUriFor(type)
         if (!uri.isNullOrBlank()) {
             val savedDisplay = when (type) {
@@ -58,18 +61,15 @@ data class StorageSettings(
             }
             return savedDisplay?.takeIf { it.isNotBlank() } ?: VnaFileStorage.describeTreeUri(uri)
         }
+        if (!isScopedStorage) {
+            return "App Storage / miniVNA-Tiny (Default — select custom folder for shared access)"
+        }
         return when (type) {
             StorageMediaType.SCREENSHOTS -> "Pictures / miniVNA-Tiny (Default)"
             StorageMediaType.SWEEP_EXPORTS -> "Downloads / miniVNA-Tiny (Default)"
             StorageMediaType.CALIBRATION_EXPORTS -> "Downloads / miniVNA-Tiny (Default)"
         }
     }
-
-    fun screenshotsPathText(): String = pathFor(StorageMediaType.SCREENSHOTS)
-
-    fun sweepExportsPathText(): String = pathFor(StorageMediaType.SWEEP_EXPORTS)
-
-    fun calibrationExportPathText(): String = pathFor(StorageMediaType.CALIBRATION_EXPORTS)
 
     fun withFolder(
         type: StorageMediaType,
@@ -107,155 +107,110 @@ class AppPreferences(context: Context) {
     }
 
     fun saveThemeMode(mode: VnaThemeMode) {
-        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        prefs.edit { putString(KEY_THEME_MODE, mode.name) }
     }
 
-    fun loadStorageSettings(): StorageSettings {
-        val hasNewKey = prefs.contains(KEY_SCREENSHOTS_TREE_URI) ||
-            prefs.contains(KEY_SWEEP_TREE_URI) ||
-            prefs.contains(KEY_CAL_TREE_URI)
-
-        if (!hasNewKey) {
-            val legacyMode = prefs.getString(KEY_STORAGE_MODE, null)
-            val legacyUri = prefs.getString(KEY_CUSTOM_TREE_URI, null)?.takeIf { it.isNotBlank() }
-            if (legacyMode == "CUSTOM_FOLDER" && legacyUri != null) {
-                val legacyDisplay = prefs.getString(KEY_CUSTOM_FOLDER_DISPLAY, null)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: VnaFileStorage.describeTreeUri(legacyUri)
-                return StorageSettings(
-                    screenshotsTreeUri = legacyUri,
-                    screenshotsFolderDisplay = legacyDisplay,
-                    sweepExportsTreeUri = legacyUri,
-                    sweepExportsFolderDisplay = legacyDisplay,
-                    calibrationTreeUri = legacyUri,
-                    calibrationFolderDisplay = legacyDisplay,
-                )
-            }
-            return StorageSettings()
-        }
-
-        return StorageSettings(
-            screenshotsTreeUri = prefs.getString(KEY_SCREENSHOTS_TREE_URI, null)?.takeIf { it.isNotBlank() },
-            screenshotsFolderDisplay = prefs.getString(KEY_SCREENSHOTS_DISPLAY, null)?.takeIf { it.isNotBlank() },
-            sweepExportsTreeUri = prefs.getString(KEY_SWEEP_TREE_URI, null)?.takeIf { it.isNotBlank() },
-            sweepExportsFolderDisplay = prefs.getString(KEY_SWEEP_DISPLAY, null)?.takeIf { it.isNotBlank() },
-            calibrationTreeUri = prefs.getString(KEY_CAL_TREE_URI, null)?.takeIf { it.isNotBlank() },
-            calibrationFolderDisplay = prefs.getString(KEY_CAL_DISPLAY, null)?.takeIf { it.isNotBlank() },
-        )
-    }
+    fun loadStorageSettings(): StorageSettings = StorageSettings(
+        screenshotsTreeUri = prefs.getString(KEY_SCREENSHOTS_TREE_URI, null)?.takeIf { it.isNotBlank() },
+        screenshotsFolderDisplay = prefs.getString(KEY_SCREENSHOTS_DISPLAY, null)?.takeIf { it.isNotBlank() },
+        sweepExportsTreeUri = prefs.getString(KEY_SWEEP_TREE_URI, null)?.takeIf { it.isNotBlank() },
+        sweepExportsFolderDisplay = prefs.getString(KEY_SWEEP_DISPLAY, null)?.takeIf { it.isNotBlank() },
+        calibrationTreeUri = prefs.getString(KEY_CAL_TREE_URI, null)?.takeIf { it.isNotBlank() },
+        calibrationFolderDisplay = prefs.getString(KEY_CAL_DISPLAY, null)?.takeIf { it.isNotBlank() },
+    )
 
     fun saveStorageSettings(settings: StorageSettings) {
-        prefs.edit()
-            .putString(KEY_SCREENSHOTS_TREE_URI, settings.screenshotsTreeUri)
-            .putString(KEY_SCREENSHOTS_DISPLAY, settings.screenshotsFolderDisplay)
-            .putString(KEY_SWEEP_TREE_URI, settings.sweepExportsTreeUri)
-            .putString(KEY_SWEEP_DISPLAY, settings.sweepExportsFolderDisplay)
-            .putString(KEY_CAL_TREE_URI, settings.calibrationTreeUri)
-            .putString(KEY_CAL_DISPLAY, settings.calibrationFolderDisplay)
-            .remove(KEY_STORAGE_MODE)
-            .remove(KEY_CUSTOM_TREE_URI)
-            .remove(KEY_CUSTOM_FOLDER_DISPLAY)
-            .remove(KEY_MIRROR_GALLERY)
-            .apply()
-    }
-
-    fun loadS11TraceNames(): Set<String>? =
-        if (prefs.contains(KEY_S11_TRACES)) {
-            decodeEnumNames(prefs.getString(KEY_S11_TRACES, "") ?: "")
-        } else {
-            null
+        prefs.edit {
+            putString(KEY_SCREENSHOTS_TREE_URI, settings.screenshotsTreeUri)
+            putString(KEY_SCREENSHOTS_DISPLAY, settings.screenshotsFolderDisplay)
+            putString(KEY_SWEEP_TREE_URI, settings.sweepExportsTreeUri)
+            putString(KEY_SWEEP_DISPLAY, settings.sweepExportsFolderDisplay)
+            putString(KEY_CAL_TREE_URI, settings.calibrationTreeUri)
+            putString(KEY_CAL_DISPLAY, settings.calibrationFolderDisplay)
         }
-
-    fun saveS11TraceNames(names: Set<String>) {
-        prefs.edit().putString(KEY_S11_TRACES, encodeEnumNames(names)).apply()
     }
 
-    fun loadS21TraceNames(): Set<String>? =
-        if (prefs.contains(KEY_S21_TRACES)) {
-            decodeEnumNames(prefs.getString(KEY_S21_TRACES, "") ?: "")
-        } else {
-            null
-        }
+    fun loadS11TraceNames(): Set<String>? = loadStringSet(KEY_S11_TRACES)
 
-    fun saveS21TraceNames(names: Set<String>) {
-        prefs.edit().putString(KEY_S21_TRACES, encodeEnumNames(names)).apply()
-    }
+    fun saveS11TraceNames(names: Set<String>) = saveStringSet(KEY_S11_TRACES, names)
+
+    fun loadS21TraceNames(): Set<String>? = loadStringSet(KEY_S21_TRACES)
+
+    fun saveS21TraceNames(names: Set<String>) = saveStringSet(KEY_S21_TRACES, names)
 
     fun loadS11SwrScaleName(): String? = prefs.getString(KEY_S11_SWR_SCALE, null)
 
-    fun saveS11SwrScaleName(name: String) {
-        prefs.edit().putString(KEY_S11_SWR_SCALE, name).apply()
-    }
+    fun saveS11SwrScaleName(name: String) = prefs.edit { putString(KEY_S11_SWR_SCALE, name) }
 
     fun loadS11DbScaleName(): String? = prefs.getString(KEY_S11_DB_SCALE, null)
 
-    fun saveS11DbScaleName(name: String) {
-        prefs.edit().putString(KEY_S11_DB_SCALE, name).apply()
-    }
+    fun saveS11DbScaleName(name: String) = prefs.edit { putString(KEY_S11_DB_SCALE, name) }
 
     fun loadS21DbScaleName(): String? = prefs.getString(KEY_S21_DB_SCALE, null)
 
-    fun saveS21DbScaleName(name: String) {
-        prefs.edit().putString(KEY_S21_DB_SCALE, name).apply()
-    }
+    fun saveS21DbScaleName(name: String) = prefs.edit { putString(KEY_S21_DB_SCALE, name) }
 
     fun loadS11OhmScaleName(): String? = prefs.getString(KEY_S11_OHM_SCALE, null)
 
-    fun saveS11OhmScaleName(name: String) {
-        prefs.edit().putString(KEY_S11_OHM_SCALE, name).apply()
-    }
+    fun saveS11OhmScaleName(name: String) = prefs.edit { putString(KEY_S11_OHM_SCALE, name) }
 
     fun loadS21OhmScaleName(): String? = prefs.getString(KEY_S21_OHM_SCALE, null)
 
-    fun saveS21OhmScaleName(name: String) {
-        prefs.edit().putString(KEY_S21_OHM_SCALE, name).apply()
-    }
+    fun saveS21OhmScaleName(name: String) = prefs.edit { putString(KEY_S21_OHM_SCALE, name) }
+
+    fun loadAntennaSwrScaleName(): String? = prefs.getString(KEY_ANTENNA_SWR_SCALE, null)
+
+    fun saveAntennaSwrScaleName(name: String) = prefs.edit { putString(KEY_ANTENNA_SWR_SCALE, name) }
+
+    fun loadAntennaDbScaleName(): String? = prefs.getString(KEY_ANTENNA_DB_SCALE, null)
+
+    fun saveAntennaDbScaleName(name: String) = prefs.edit { putString(KEY_ANTENNA_DB_SCALE, name) }
+
+    fun loadAntennaOhmScaleName(): String? = prefs.getString(KEY_ANTENNA_OHM_SCALE, null)
+
+    fun saveAntennaOhmScaleName(name: String) = prefs.edit { putString(KEY_ANTENNA_OHM_SCALE, name) }
+
+    fun loadAntennaTrackMinSwr(): Boolean? =
+        if (prefs.contains(KEY_ANTENNA_TRACK_MIN_SWR)) prefs.getBoolean(KEY_ANTENNA_TRACK_MIN_SWR, false) else null
+
+    fun saveAntennaTrackMinSwr(track: Boolean) = prefs.edit { putBoolean(KEY_ANTENNA_TRACK_MIN_SWR, track) }
 
     fun loadShowResonanceMarkers(): Boolean? =
         if (prefs.contains(KEY_SHOW_RESONANCES)) prefs.getBoolean(KEY_SHOW_RESONANCES, true) else null
 
-    fun saveShowResonanceMarkers(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SHOW_RESONANCES, enabled).apply()
-    }
+    fun saveShowResonanceMarkers(enabled: Boolean) = prefs.edit { putBoolean(KEY_SHOW_RESONANCES, enabled) }
 
     fun loadS11TrackMinSwr(): Boolean? =
         if (prefs.contains(KEY_S11_TRACK_MIN_SWR)) prefs.getBoolean(KEY_S11_TRACK_MIN_SWR, false) else null
 
-    fun saveS11TrackMinSwr(track: Boolean) {
-        prefs.edit().putBoolean(KEY_S11_TRACK_MIN_SWR, track).apply()
-    }
+    fun saveS11TrackMinSwr(track: Boolean) = prefs.edit { putBoolean(KEY_S11_TRACK_MIN_SWR, track) }
 
-    fun loadMultiBandIds(): Set<String>? =
-        if (prefs.contains(KEY_MULTIBAND_IDS)) {
-            decodeEnumNames(prefs.getString(KEY_MULTIBAND_IDS, "") ?: "")
+    fun loadMultiBandIds(): Set<String>? = loadStringSet(KEY_MULTIBAND_IDS)
+
+    fun saveMultiBandIds(ids: Set<String>) = saveStringSet(KEY_MULTIBAND_IDS, ids)
+
+    fun loadCableModeName(): String? = prefs.getString(KEY_CABLE_MODE, null)
+
+    fun saveCableModeName(name: String) = prefs.edit { putString(KEY_CABLE_MODE, name) }
+
+    fun loadCableVf(): String? = prefs.getString(KEY_CABLE_VF, null)?.takeIf { it.isNotBlank() }
+
+    fun saveCableVf(vf: String) = prefs.edit { putString(KEY_CABLE_VF, vf) }
+
+    private fun loadStringSet(key: String): Set<String>? =
+        if (prefs.contains(key)) {
+            decodeEnumNames(prefs.getString(key, "") ?: "")
         } else {
             null
         }
 
-    fun saveMultiBandIds(ids: Set<String>) {
-        prefs.edit().putString(KEY_MULTIBAND_IDS, encodeEnumNames(ids)).apply()
-    }
-
-    fun loadCableModeName(): String? = prefs.getString(KEY_CABLE_MODE, null)
-
-    fun saveCableModeName(name: String) {
-        prefs.edit().putString(KEY_CABLE_MODE, name).apply()
-    }
-
-    fun loadCableVf(): String? = prefs.getString(KEY_CABLE_VF, null)?.takeIf { it.isNotBlank() }
-
-    fun saveCableVf(vf: String) {
-        prefs.edit().putString(KEY_CABLE_VF, vf).apply()
+    private fun saveStringSet(key: String, names: Set<String>) {
+        prefs.edit { putString(key, encodeEnumNames(names)) }
     }
 
     companion object {
         private const val PREFS_NAME = "minivna_ui_prefs"
         private const val KEY_THEME_MODE = "theme_mode"
-        private const val KEY_STORAGE_MODE = "storage_mode"
-        private const val KEY_SUBFOLDER = "storage_subfolder"
-        private const val KEY_CUSTOM_TREE_URI = "storage_custom_tree_uri"
-        private const val KEY_CUSTOM_FOLDER_DISPLAY = "storage_custom_display"
-        private const val KEY_MIRROR_GALLERY = "storage_mirror_gallery"
         private const val KEY_SCREENSHOTS_TREE_URI = "storage_screenshots_tree_uri"
         private const val KEY_SCREENSHOTS_DISPLAY = "storage_screenshots_display"
         private const val KEY_SWEEP_TREE_URI = "storage_sweep_tree_uri"
@@ -269,6 +224,10 @@ class AppPreferences(context: Context) {
         private const val KEY_S21_DB_SCALE = "s21_db_scale"
         private const val KEY_S11_OHM_SCALE = "s11_ohm_scale"
         private const val KEY_S21_OHM_SCALE = "s21_ohm_scale"
+        private const val KEY_ANTENNA_SWR_SCALE = "antenna_swr_scale"
+        private const val KEY_ANTENNA_DB_SCALE = "antenna_db_scale"
+        private const val KEY_ANTENNA_OHM_SCALE = "antenna_ohm_scale"
+        private const val KEY_ANTENNA_TRACK_MIN_SWR = "antenna_track_min_swr"
         private const val KEY_SHOW_RESONANCES = "show_resonances"
         private const val KEY_S11_TRACK_MIN_SWR = "s11_track_min_swr"
         private const val KEY_MULTIBAND_IDS = "multiband_selected_ids"
@@ -285,24 +244,27 @@ class AppPreferences(context: Context) {
 object VnaFileStorage {
 
     private const val DEFAULT_SUBFOLDER = "miniVNA-Tiny"
+    private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     private val ILLEGAL_CHARS = Regex("[\\\\/:*?\"<>|]+")
 
-    fun sanitizeSubfolder(raw: String): String {
-        val cleaned = raw
-            .trim()
-            .replace("..", "_")
-            .replace(ILLEGAL_CHARS, "_")
-            .trim('_', ' ', '.')
-        return cleaned.ifEmpty { DEFAULT_SUBFOLDER }
-    }
+    fun defaultCalibrationFile(context: Context): File = File(context.filesDir, CalibrationStorage.FILE_NAME)
 
     fun buildTimestampedFileName(
         prefix: String,
         extension: String,
         nowMs: Long = System.currentTimeMillis(),
     ): String {
-        val safePrefix = prefix.trim().replace(ILLEGAL_CHARS, "_").ifEmpty { "miniVNA" }
-        val ext = extension.trim().trimStart('.').lowercase(Locale.US).ifEmpty { "txt" }
+        val safePrefix = prefix.trim()
+            .replace("..", "_")
+            .replace(ILLEGAL_CHARS, "_")
+            .trim('.', '_')
+            .ifEmpty { "miniVNA" }
+        val ext = extension.trim()
+            .trimStart('.')
+            .replace("..", "")
+            .replace(ILLEGAL_CHARS, "")
+            .lowercase(Locale.US)
+            .ifEmpty { "txt" }
         val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
         val ts = fmt.format(Date(nowMs))
         return "${safePrefix}_$ts.$ext"
@@ -325,24 +287,7 @@ object VnaFileStorage {
                 if (formattedRel.isEmpty()) "Storage ($volume)" else "Storage ($volume) / $formattedRel"
             }
         }
-        val lastSeg = docPart.trimEnd('/').substringAfterLast('/').ifBlank { decoded }
-        return lastSeg
-    }
-
-    fun isLikelyGalleryFolder(treeUriString: String?): Boolean {
-        if (treeUriString.isNullOrBlank()) return false
-        val decoded = decodePercentEncoded(treeUriString)
-        val treePart = decoded.substringAfter("/tree/", missingDelimiterValue = decoded)
-        val docPart = treePart.substringBefore("/document/")
-        val colonIdx = docPart.indexOf(':')
-        if (colonIdx <= 0) return false
-        val volume = docPart.substring(0, colonIdx)
-        if (!volume.equals("primary", ignoreCase = true)) return false
-        val rel = docPart.substring(colonIdx + 1).trimStart('/')
-        return rel.equals("Pictures", ignoreCase = true) ||
-            rel.startsWith("Pictures/", ignoreCase = true) ||
-            rel.equals("DCIM", ignoreCase = true) ||
-            rel.startsWith("DCIM/", ignoreCase = true)
+        return docPart.trimEnd('/').substringAfterLast('/').ifBlank { decoded }
     }
 
     fun saveScreenshotPng(
@@ -362,18 +307,34 @@ object VnaFileStorage {
 
         val cleanTag = tag.replace(Regex("[^A-Za-z0-9_-]"), "").ifEmpty { "Plot" }
         val fileName = buildTimestampedFileName("miniVNA_$cleanTag", "png")
+        val writer: (OutputStream) -> Unit = { out ->
+            if (!softwareBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("PNG compression failed")
+            }
+        }
 
         val customUriStr = settings.screenshotsTreeUri
         if (!customUriStr.isNullOrBlank()) {
-            val treeUri = Uri.parse(customUriStr)
-            val customRes = writePngToDocumentTree(context, treeUri, fileName, softwareBitmap)
-            if (customRes.success) {
-                return customRes.copy(message = "Saved screenshot: ${customRes.displayPath}")
-            }
-            // Fall through to shared storage if SAF permission was revoked or unavailable
+            val customRes = writeToDocumentTree(
+                context = context,
+                treeUri = customUriStr.toUri(),
+                fileName = fileName,
+                mimeType = "image/png",
+                successPrefix = "Saved screenshot",
+                writer = writer,
+            )
+            if (customRes.success) return customRes
         }
 
-        return writePngToMediaStoreOrLegacy(context, fileName, DEFAULT_SUBFOLDER, softwareBitmap)
+        return writeToMediaStoreOrLegacy(
+            context = context,
+            fileName = fileName,
+            mimeType = "image/png",
+            isImage = true,
+            successPrefix = "Saved screenshot",
+            failPrefix = "Screenshot failed",
+            writer = writer,
+        )
     }
 
     fun saveTextFile(
@@ -387,225 +348,146 @@ object VnaFileStorage {
     ): StorageSaveResult {
         val fileName = buildTimestampedFileName(prefix, extension)
         val bytes = content.toByteArray(Charsets.UTF_8)
+        val writer: (OutputStream) -> Unit = { out -> out.write(bytes) }
 
         val customUriStr = settings.treeUriFor(mediaType)
         if (!customUriStr.isNullOrBlank()) {
-            val treeUri = Uri.parse(customUriStr)
-            val customRes = writeBytesToDocumentTree(context, treeUri, fileName, mimeType, bytes)
-            if (customRes.success) {
-                return customRes.copy(message = "Exported: ${customRes.displayPath}")
-            }
+            val customRes = writeToDocumentTree(
+                context = context,
+                treeUri = customUriStr.toUri(),
+                fileName = fileName,
+                mimeType = mimeType,
+                successPrefix = "Exported",
+                writer = writer,
+            )
+            if (customRes.success) return customRes
         }
 
-        return writeBytesToDownloadsOrLegacy(context, fileName, DEFAULT_SUBFOLDER, mimeType, bytes)
+        return writeToMediaStoreOrLegacy(
+            context = context,
+            fileName = fileName,
+            mimeType = mimeType,
+            isImage = false,
+            successPrefix = "Exported",
+            failPrefix = "Export failed",
+            writer = writer,
+        )
     }
 
-    private fun writePngToDocumentTree(
-        context: Context,
-        treeUri: Uri,
-        fileName: String,
-        bitmap: Bitmap,
-    ): StorageSaveResult {
-        return try {
-            val cr = context.contentResolver
-            val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
-            val docUri = DocumentsContract.createDocument(cr, parentDocUri, "image/png", fileName)
-                ?: return StorageSaveResult(false, "", "Could not create PNG in selected folder")
-            cr.openOutputStream(docUri)?.use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    return StorageSaveResult(false, "", "PNG compression failed")
-                }
-            } ?: return StorageSaveResult(false, "", "Could not open output stream")
-
-            scanPrimaryTreeFileIfPossible(context, treeDocId, fileName, "image/png")
-            val display = "${describeTreeUri(treeUri.toString())}/$fileName"
-            StorageSaveResult(true, display, "Saved screenshot: $display")
-        } catch (t: Throwable) {
-            StorageSaveResult(false, "", "Folder save error: ${t.message}")
-        }
-    }
-
-    private fun writeBytesToDocumentTree(
+    private fun writeToDocumentTree(
         context: Context,
         treeUri: Uri,
         fileName: String,
         mimeType: String,
-        bytes: ByteArray,
+        successPrefix: String,
+        writer: (OutputStream) -> Unit,
     ): StorageSaveResult {
+        val cr = context.contentResolver
+        var docUri: Uri? = null
         return try {
-            val cr = context.contentResolver
             val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
-            val docUri = DocumentsContract.createDocument(cr, parentDocUri, mimeType, fileName)
+            val created = DocumentsContract.createDocument(cr, parentDocUri, mimeType, fileName)
                 ?: return StorageSaveResult(false, "", "Could not create file in selected folder")
-            cr.openOutputStream(docUri)?.use { out ->
-                out.write(bytes)
-            } ?: return StorageSaveResult(false, "", "Could not open output stream")
+            docUri = created
+            cr.openOutputStream(created)?.use(writer)
+                ?: throw IllegalStateException("Could not open output stream")
 
-            scanPrimaryTreeFileIfPossible(context, treeDocId, fileName, mimeType)
+            scanPrimaryTreeFileIfPossible(context, treeUri, treeDocId, fileName, mimeType)
             val display = "${describeTreeUri(treeUri.toString())}/$fileName"
-            StorageSaveResult(true, display, "Exported: $display")
+            StorageSaveResult(true, display, "$successPrefix: $display")
         } catch (t: Throwable) {
+            if (docUri != null) {
+                runCatching { DocumentsContract.deleteDocument(cr, docUri) }
+            }
             StorageSaveResult(false, "", "Folder save error: ${t.message}")
         }
     }
 
-    private fun writePngToMediaStoreOrLegacy(
+    private fun writeToMediaStoreOrLegacy(
         context: Context,
         fileName: String,
-        subfolder: String,
-        bitmap: Bitmap,
+        mimeType: String,
+        isImage: Boolean,
+        successPrefix: String,
+        failPrefix: String,
+        writer: (OutputStream) -> Unit,
     ): StorageSaveResult {
-        val relPath = "${Environment.DIRECTORY_PICTURES}/$subfolder"
+        val baseDir = if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS
+        val relPath = "$baseDir/$DEFAULT_SUBFOLDER"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return try {
                 val cr = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, relPath)
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                val collection = if (isImage) {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
                 }
-                val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = cr.insert(collection, values)
                     ?: return StorageSaveResult(false, "", "MediaStore insert failed")
                 try {
-                    cr.openOutputStream(uri)?.use { out ->
-                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                            throw IllegalStateException("Bitmap.compress returned false")
-                        }
-                    } ?: throw IllegalStateException("Unable to open MediaStore stream")
+                    cr.openOutputStream(uri)?.use(writer)
+                        ?: throw IllegalStateException("Unable to open MediaStore stream")
                     values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     cr.update(uri, values, null, null)
                 } catch (t: Throwable) {
                     runCatching { cr.delete(uri, null, null) }
                     throw t
                 }
                 val display = "$relPath/$fileName"
-                StorageSaveResult(true, display, "Saved screenshot: $display")
+                StorageSaveResult(true, display, "$successPrefix: $display")
             } catch (t: Throwable) {
-                StorageSaveResult(false, "", "Screenshot failed: ${t.message}")
+                StorageSaveResult(false, "", "$failPrefix: ${t.message}")
             }
-        } else {
-            return writePngLegacy(context, fileName, subfolder, bitmap)
         }
+        return writeLegacyAppStorage(context, fileName, mimeType, isImage, successPrefix, failPrefix, writer)
     }
 
-    @Suppress("DEPRECATION")
-    private fun writePngLegacy(
+    private fun writeLegacyAppStorage(
         context: Context,
         fileName: String,
-        subfolder: String,
-        bitmap: Bitmap,
-    ): StorageSaveResult {
-        val publicDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-            subfolder,
-        )
-        val targetDir = try {
-            publicDir.mkdirs()
-            if (publicDir.exists() && publicDir.canWrite()) publicDir else null
-        } catch (_: SecurityException) {
-            null
-        } ?: File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), subfolder).apply { mkdirs() }
-
-        return try {
-            val outFile = File(targetDir, fileName)
-            FileOutputStream(outFile).use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    return StorageSaveResult(false, "", "PNG compression failed")
-                }
-            }
-            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("image/png"), null)
-            val display = "${targetDir.name}/$fileName"
-            StorageSaveResult(true, display, "Saved screenshot: $display")
-        } catch (t: Throwable) {
-            StorageSaveResult(false, "", "Screenshot failed: ${t.message}")
-        }
-    }
-
-    private fun writeBytesToDownloadsOrLegacy(
-        context: Context,
-        fileName: String,
-        subfolder: String,
         mimeType: String,
-        bytes: ByteArray,
+        isImage: Boolean,
+        successPrefix: String,
+        failPrefix: String,
+        writer: (OutputStream) -> Unit,
     ): StorageSaveResult {
-        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/$subfolder"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return try {
-                val cr = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                    put(MediaStore.Downloads.RELATIVE_PATH, relPath)
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return StorageSaveResult(false, "", "MediaStore Downloads insert failed")
-                try {
-                    cr.openOutputStream(uri)?.use { out ->
-                        out.write(bytes)
-                    } ?: throw IllegalStateException("Unable to open MediaStore stream")
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    cr.update(uri, values, null, null)
-                } catch (t: Throwable) {
-                    runCatching { cr.delete(uri, null, null) }
-                    throw t
-                }
-                val display = "$relPath/$fileName"
-                StorageSaveResult(true, display, "Exported: $display")
-            } catch (t: Throwable) {
-                StorageSaveResult(false, "", "Export failed: ${t.message}")
-            }
-        } else {
-            return writeBytesLegacy(context, fileName, subfolder, mimeType, bytes)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun writeBytesLegacy(
-        context: Context,
-        fileName: String,
-        subfolder: String,
-        mimeType: String,
-        bytes: ByteArray,
-    ): StorageSaveResult {
-        val publicDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            subfolder,
-        )
-        val targetDir = try {
-            publicDir.mkdirs()
-            if (publicDir.exists() && publicDir.canWrite()) publicDir else null
-        } catch (_: SecurityException) {
-            null
-        } ?: File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), subfolder).apply { mkdirs() }
-
+        // On API 24–28, WRITE_EXTERNAL_STORAGE is not declared; store in app-private external files unless user selects a SAF folder.
+        val dirType = if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOCUMENTS
+        val appDir = context.getExternalFilesDir(dirType) ?: context.filesDir
+        val targetDir = File(appDir, DEFAULT_SUBFOLDER).apply { mkdirs() }
+        val outFile = File(targetDir, fileName)
         return try {
-            val outFile = File(targetDir, fileName)
-            FileOutputStream(outFile).use { out ->
-                out.write(bytes)
-            }
+            FileOutputStream(outFile).use(writer)
             MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
-            val display = "${targetDir.name}/$fileName"
-            StorageSaveResult(true, display, "Exported: $display")
+            val display = "App Storage / $dirType / $DEFAULT_SUBFOLDER / $fileName"
+            StorageSaveResult(true, display, "$successPrefix: $display")
         } catch (t: Throwable) {
-            StorageSaveResult(false, "", "Export failed: ${t.message}")
+            outFile.delete()
+            StorageSaveResult(false, "", "$failPrefix: ${t.message}")
         }
     }
 
     @Suppress("DEPRECATION")
     private fun scanPrimaryTreeFileIfPossible(
         context: Context,
+        treeUri: Uri,
         treeDocId: String,
         fileName: String,
         mimeType: String,
     ) {
+        if (treeUri.authority != EXTERNAL_STORAGE_AUTHORITY) return
         if (!treeDocId.startsWith("primary:", ignoreCase = true)) return
+        if (fileName.contains("..") || fileName.contains('/') || fileName.contains('\\')) return
         val rel = treeDocId.substringAfter(':').trim('/')
+        if (rel.split('/').any { it == ".." }) return
         val root = Environment.getExternalStorageDirectory()
         val file = if (rel.isEmpty()) File(root, fileName) else File(File(root, rel), fileName)
         MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mimeType), null)

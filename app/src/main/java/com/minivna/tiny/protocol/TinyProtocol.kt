@@ -107,7 +107,8 @@ object TinyProtocol {
      */
     fun encodeWireFrequency(freqHz: Long, freqCorrection: Double = 1.0): String {
         if (freqHz == 0L) return "0"
-        val scaled = ((freqHz.toDouble() * freqCorrection) / WIRE_FREQ_UNIT_HZ.toDouble()).roundToLong()
+        val corr = if (freqCorrection.isFinite() && freqCorrection > 0.0) freqCorrection else 1.0
+        val scaled = ((freqHz.toDouble() * corr) / WIRE_FREQ_UNIT_HZ.toDouble()).roundToLong()
         return max(0L, scaled).toString()
     }
 
@@ -218,9 +219,6 @@ object TinyProtocol {
         val joined = lines.joinToString(separator = "\r", postfix = "\r")
         return joined.toByteArray(Charsets.US_ASCII)
     }
-
-    fun formatCommandForLog(lines: List<String>): String =
-        lines.joinToString(separator = "") { "$it\\r" }
 
     fun cmdGetFirmwareInfo(): List<String> = listOf("9")
 

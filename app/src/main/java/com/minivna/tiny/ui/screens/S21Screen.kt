@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.minivna.tiny.dsp.S21Point
 import com.minivna.tiny.dsp.S21SweepResult
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.protocol.ScanMode
 import com.minivna.tiny.ui.charts.AxisSide
 import com.minivna.tiny.ui.charts.CartesianChart
@@ -50,11 +51,11 @@ import com.minivna.tiny.ui.charts.ChartMarker
 import com.minivna.tiny.ui.charts.ChartSeries
 import com.minivna.tiny.ui.components.BadgeTone
 import com.minivna.tiny.ui.components.CompactCheckboxRow
+import com.minivna.tiny.ui.components.CompactIconActionButton
 import com.minivna.tiny.ui.components.MarkerDisplayEntry
 import com.minivna.tiny.ui.components.MarkerMetricSegment
 import com.minivna.tiny.ui.components.MultiMarkerBar
 import com.minivna.tiny.ui.components.SweepConfigDialog
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.theme.VnaButtonShape
 import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
@@ -104,7 +105,6 @@ fun S21Screen(
     onSingleSweep: () -> Unit,
     onStartContinuous: () -> Unit,
     onStopSweep: () -> Unit,
-    onToggleCompare: () -> Unit = {},
     onSelectMarker: (Int) -> Unit,
     onMoveMarker: (Int, Int) -> Unit,
     onAddMarker: () -> Unit,
@@ -112,15 +112,14 @@ fun S21Screen(
     onCycleDbScale: () -> Unit,
     onCycleOhmScale: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleCompare: () -> Unit = {},
 ) {
     val colors = VnaTheme.colors
     val sweep = state.s21Sweep
     var showConfigDialog by remember { mutableStateOf(false) }
 
-    val chartBuild = remember(
+    val liveChartBuild = remember(
         sweep,
-        state.s21PreviousSweep,
-        state.s21ShowCompare,
         state.s21ActiveTraces,
         state.s21DbScaleMode,
         state.s21OhmScaleMode,
@@ -132,13 +131,27 @@ fun S21Screen(
             dbScaleMode = state.s21DbScaleMode,
             ohmScaleMode = state.s21OhmScaleMode,
             colors = colors,
-            previousSweep = state.s21PreviousSweep,
-            showCompare = state.s21ShowCompare,
         )
     }
-    val chartData = chartBuild?.data
-    val leftKeys = chartBuild?.leftKeys.orEmpty()
-    val rightKeys = chartBuild?.rightKeys.orEmpty()
+    val refSeries = remember(
+        state.s21PreviousSweep,
+        state.s21ShowCompare,
+        state.s21ActiveTraces,
+        colors,
+    ) {
+        if (state.s21ShowCompare) {
+            buildS21ReferenceSeries(state.s21PreviousSweep, state.s21ActiveTraces, colors)
+        } else {
+            emptyList()
+        }
+    }
+    val chartData = remember(liveChartBuild, refSeries) {
+        liveChartBuild?.data?.let { d ->
+            if (refSeries.isEmpty()) d else d.copy(series = d.series + refSeries)
+        }
+    }
+    val leftKeys = liveChartBuild?.leftKeys.orEmpty()
+    val rightKeys = liveChartBuild?.rightKeys.orEmpty()
     val isLeftDb = leftKeys == listOf(S21TraceKey.TRANSMISSION_LOSS)
     val isRightPureOhm = rightKeys.isNotEmpty() && rightKeys.all { it in S21_IMPEDANCE_TRACES }
 
@@ -163,13 +176,12 @@ fun S21Screen(
             .map { (id, idx) ->
                 val color = colors.markerColor(id)
                 val pt = samples.getOrNull(idx)
-                val summary = formatS21SelectedValues(pt, state.s21ActiveTraces)
                 Triple(
                     ChartMarker(id = id, index = idx, color = color, label = "M$id"),
                     MarkerDisplayEntry(
                         id = id,
                         color = color,
-                        summaryText = if (pt != null) "${RfFormatters.formatFreqCompact(pt.frequencyHz)} $summary" else "—",
+                        summaryText = "—",
                         segments = formatS21SelectedSegments(pt, state.s21ActiveTraces, colors),
                     ),
                     pt,
@@ -465,8 +477,6 @@ private fun buildS21ChartData(
     dbScaleMode: DbScaleMode,
     ohmScaleMode: ImpedanceScaleMode,
     colors: VnaColorPalette,
-    previousSweep: S21SweepResult? = null,
-    showCompare: Boolean = false,
 ): S21ChartBuild? {
     if (sweep == null || sweep.samples.isEmpty() || activeTraces.isEmpty()) return null
     val freqs = sweep.samples.map { it.frequencyHz }
@@ -514,37 +524,43 @@ private fun buildS21ChartData(
                 (useOhmScale && ohmScaleMode != ImpedanceScaleMode.AUTO),
         )
     }
-    val refSeries = if (showCompare && previousSweep != null && previousSweep.samples.isNotEmpty()) {
-        val prevFreqs = previousSweep.samples.map { it.frequencyHz }
-        ordered.map { key ->
-            val side = axisMap[key] ?: AxisSide.RIGHT
-            val values = previousSweep.samples.map { s ->
-                when (key) {
-                    S21TraceKey.TRANSMISSION_LOSS -> s.transmissionLossDb
-                    S21TraceKey.PHASE -> s.phaseDeg
-                    S21TraceKey.R -> s.r
-                    S21TraceKey.X -> s.x
-                    S21TraceKey.Z_MAG -> s.zMag
-                    S21TraceKey.RAW_MAG -> s.rawMag
-                }
-            }
-            ChartSeries(
-                label = "Prev ${key.shortLabel}",
-                color = colors.traceCompare.copy(alpha = 0.72f),
-                axis = side,
-                values = values,
-                isReference = true,
-                frequenciesHz = prevFreqs,
-            )
-        }
-    } else {
-        emptyList()
-    }
     return S21ChartBuild(
-        data = CartesianChartData(frequenciesHz = freqs, series = liveSeries + refSeries),
+        data = CartesianChartData(frequenciesHz = freqs, series = liveSeries),
         leftKeys = leftKeys,
         rightKeys = rightKeys,
     )
+}
+
+private fun buildS21ReferenceSeries(
+    previousSweep: S21SweepResult?,
+    activeTraces: Set<S21TraceKey>,
+    colors: VnaColorPalette,
+): List<ChartSeries> {
+    if (previousSweep == null || previousSweep.samples.isEmpty() || activeTraces.isEmpty()) return emptyList()
+    val ordered = S21TraceKey.entries.filter { it in activeTraces }
+    val axisMap = assignS21Axes(activeTraces)
+    val prevFreqs = previousSweep.samples.map { it.frequencyHz }
+    return ordered.map { key ->
+        val side = axisMap[key] ?: AxisSide.RIGHT
+        val values = previousSweep.samples.map { s ->
+            when (key) {
+                S21TraceKey.TRANSMISSION_LOSS -> s.transmissionLossDb
+                S21TraceKey.PHASE -> s.phaseDeg
+                S21TraceKey.R -> s.r
+                S21TraceKey.X -> s.x
+                S21TraceKey.Z_MAG -> s.zMag
+                S21TraceKey.RAW_MAG -> s.rawMag
+            }
+        }
+        ChartSeries(
+            label = "Prev ${key.shortLabel}",
+            color = colors.traceCompare.copy(alpha = 0.72f),
+            axis = side,
+            values = values,
+            isReference = true,
+            frequenciesHz = prevFreqs,
+        )
+    }
 }
 
 private fun formatS21SelectedSegments(
@@ -576,19 +592,4 @@ private fun formatS21SelectedSegments(
             add(MarkerMetricSegment("Raw$hs${RfFormatters.formatEng(pt.rawMag)}", s21TraceColor(S21TraceKey.RAW_MAG, colors)))
         }
     }
-}
-
-private fun formatS21SelectedValues(pt: S21Point?, activeTraces: Set<S21TraceKey>): String {
-    if (pt == null) return "—"
-    if (activeTraces.isEmpty()) return "No trace"
-    val hs = RfFormatters.HALF_SPACE
-    val parts = buildList {
-        if (S21TraceKey.TRANSMISSION_LOSS in activeTraces) add("S21$hs${RfFormatters.formatFixed(pt.transmissionLossDb, 2)}dB")
-        if (S21TraceKey.PHASE in activeTraces) add("∠${RfFormatters.formatFixed(pt.phaseDeg, 0)}°")
-        if (S21TraceKey.R in activeTraces) add("Rs$hs${RfFormatters.formatFixed(pt.r, 1)}Ω")
-        if (S21TraceKey.X in activeTraces) add("Xs$hs${RfFormatters.formatSigned(pt.x, 1)}Ω")
-        if (S21TraceKey.Z_MAG in activeTraces) add("|Z|$hs${RfFormatters.formatFixed(pt.zMag, 1)}Ω")
-        if (S21TraceKey.RAW_MAG in activeTraces) add("Raw$hs${RfFormatters.formatEng(pt.rawMag)}")
-    }
-    return parts.joinToString(" ")
 }

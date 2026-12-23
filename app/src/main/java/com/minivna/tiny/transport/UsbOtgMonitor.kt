@@ -44,11 +44,13 @@ class UsbOtgMonitor(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent == null) return
-            val device = IntentCompat.getParcelableExtra(
-                intent,
-                UsbManager.EXTRA_DEVICE,
-                UsbDevice::class.java,
-            )
+            val device = runCatching {
+                IntentCompat.getParcelableExtra(
+                    intent,
+                    UsbManager.EXTRA_DEVICE,
+                    UsbDevice::class.java,
+                )
+            }.getOrNull()
             when (intent.action) {
                 permissionAction -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
