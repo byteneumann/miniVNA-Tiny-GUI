@@ -30,16 +30,15 @@ import com.minivna.tiny.storage.SweepFileParser
 import com.minivna.tiny.storage.findHamBandPreset
 import com.minivna.tiny.storage.isDefaultGenPreset
 import com.minivna.tiny.storage.mergeWithDefaultGenPresets
+import com.minivna.tiny.format.RfFormatters
 import com.minivna.tiny.ui.charts.AxisSide
 import com.minivna.tiny.ui.charts.BadgeRect
 import com.minivna.tiny.ui.charts.ChartMath
 import com.minivna.tiny.ui.charts.HorizontalPillInput
-import com.minivna.tiny.ui.components.BadgeTone
 import com.minivna.tiny.ui.components.SelectAllFieldState
 import com.minivna.tiny.ui.components.onSelectAllFocusChanged
 import com.minivna.tiny.ui.components.onSelectAllValueChange
 import com.minivna.tiny.ui.components.syncExternalText
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.ui.screens.GEN_MINUS_STEPS
 import com.minivna.tiny.ui.screens.GEN_NUDGE_ROWS
 import com.minivna.tiny.ui.screens.GEN_PLUS_STEPS
@@ -52,6 +51,7 @@ import com.minivna.tiny.ui.screens.computeZizlApplyState
 import com.minivna.tiny.ui.screens.findMatchingCoaxVfPreset
 import com.minivna.tiny.ui.screens.formatS11SelectedSegments
 import com.minivna.tiny.ui.screens.formatS11SelectedValues
+import com.minivna.tiny.ui.screens.s11TraceColor
 import com.minivna.tiny.ui.theme.DarkVnaPalette
 import com.minivna.tiny.ui.theme.LightVnaPalette
 import com.minivna.tiny.viewmodel.AmateurBands
@@ -76,8 +76,16 @@ import com.minivna.tiny.viewmodel.findMinSwrIndex
 import com.minivna.tiny.viewmodel.formatMultiBandHeadline
 import com.minivna.tiny.viewmodel.formatMultiBandSubline
 import com.minivna.tiny.viewmodel.formatSwrCompact
+import com.minivna.tiny.viewmodel.launchExclusiveJob
 import com.minivna.tiny.viewmodel.moveMarkerIfAllowed
 import com.minivna.tiny.viewmodel.toggleMinSwrMarkerId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -300,7 +308,7 @@ class SweepFileParserAndUiLogicTest {
     }
 
     @Test
-    fun `default generator ham band presets are protected and migrate legacy defaults cleanly`() {
+    fun `default generator ham band presets are protected and merge cleanly`() {
         assertTrue(DEFAULT_HAM_BAND_PRESETS.any { it.bandLabel == "40m" })
         assertTrue(DEFAULT_HAM_BAND_PRESETS.any { it.bandLabel == "2m VHF" })
         assertTrue(DEFAULT_HAM_BAND_PRESETS.any { it.bandLabel == "70cm UHF" })
@@ -309,10 +317,6 @@ class SweepFileParserAndUiLogicTest {
         assertTrue(isDefaultGenPreset(7.1))
         assertTrue(isDefaultGenPreset(145.5))
         assertFalse(isDefaultGenPreset(144.3))
-
-        // Legacy unmodified preset list upgrades cleanly to the new ham band list with no duplicates
-        val migrated = mergeWithDefaultGenPresets(listOf(7.05, 14.1, 28.4, 50.1, 145.5, 433.5, 1296.0))
-        assertEquals(DEFAULT_GEN_PRESETS, migrated)
 
         // Custom preset list merges with defaults, deduplicates, filters out-of-range/NaN, and sorts
         val merged = mergeWithDefaultGenPresets(listOf(435.0, 145.5, 14.15, 3.5, 3500.0, Double.NaN))
@@ -460,16 +464,16 @@ class SweepFileParserAndUiLogicTest {
         assertTrue(withShots.hasAnyCustom())
         assertTrue(withShots.isCustom(StorageMediaType.SCREENSHOTS))
         assertFalse(withShots.isCustom(StorageMediaType.SWEEP_EXPORTS))
-        assertEquals("Internal Storage / Pictures / Shots", withShots.screenshotsPathText())
-        assertEquals("Downloads / miniVNA-Tiny (Default)", withShots.sweepExportsPathText())
+        assertEquals("Internal Storage / Pictures / Shots", withShots.pathFor(StorageMediaType.SCREENSHOTS))
+        assertEquals("Downloads / miniVNA-Tiny (Default)", withShots.pathFor(StorageMediaType.SWEEP_EXPORTS))
 
         val withCal = withShots.withFolder(
             StorageMediaType.CALIBRATION_EXPORTS,
             "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FCal",
             "Internal Storage / Documents / Cal",
         )
-        assertEquals("Internal Storage / Documents / Cal", withCal.calibrationExportPathText())
-        assertEquals("Downloads / miniVNA-Tiny (Default)", withCal.sweepExportsPathText())
+        assertEquals("Internal Storage / Documents / Cal", withCal.pathFor(StorageMediaType.CALIBRATION_EXPORTS))
+        assertEquals("Downloads / miniVNA-Tiny (Default)", withCal.pathFor(StorageMediaType.SWEEP_EXPORTS))
 
         val resetShots = withCal.withFolder(StorageMediaType.SCREENSHOTS, null, null)
         assertFalse(resetShots.isCustom(StorageMediaType.SCREENSHOTS))
@@ -482,24 +486,24 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(ThermalState.UNKNOWN, ThermalStability.evaluate(emptyList()).state)
         assertEquals("—", ThermalStability.formatSummary(ThermalStatus()))
 
-        // Single sample (insufficient rate span) -> COLD
+        // Single sample (insufficient rate span) -> UNKNOWN (live temperature still shown)
         val singleSample = ThermalStability.evaluate(listOf(TempSample(0L, 46.5)))
-        assertEquals(ThermalState.COLD, singleSample.state)
+        assertEquals(ThermalState.UNKNOWN, singleSample.state)
         assertNull(singleSample.rateCPerMin)
-        assertEquals("46.5 °C · Cold", ThermalStability.formatSummary(singleSample))
+        assertEquals("46.5 °C · Unknown", ThermalStability.formatSummary(singleSample))
 
-        // |dT/dt| >= 2.0 C/min -> COLD (both positive and negative, including exact 2.0 boundary)
-        val exactColdPos = ThermalStability.evaluate(listOf(TempSample(0L, 25.0), TempSample(60_000L, 27.0)))
-        assertEquals(ThermalState.COLD, exactColdPos.state)
-        assertEquals(2.0, exactColdPos.rateCPerMin!!, 1e-6)
+        // |dT/dt| >= 0.5 C/min -> WARMING (including fast rates >= 2.0 C/min)
+        val exactWarm2Pos = ThermalStability.evaluate(listOf(TempSample(0L, 25.0), TempSample(60_000L, 27.0)))
+        assertEquals(ThermalState.WARMING, exactWarm2Pos.state)
+        assertEquals(2.0, exactWarm2Pos.rateCPerMin!!, 1e-6)
 
-        val fastColdPos = ThermalStability.evaluate(listOf(TempSample(0L, 25.0), TempSample(60_000L, 28.5)))
-        assertEquals(ThermalState.COLD, fastColdPos.state)
-        assertEquals("28.5 °C · Cold", ThermalStability.formatSummary(fastColdPos))
+        val fastWarmPos = ThermalStability.evaluate(listOf(TempSample(0L, 25.0), TempSample(60_000L, 28.5)))
+        assertEquals(ThermalState.WARMING, fastWarmPos.state)
+        assertEquals("28.5 °C · +3.5 K/min", ThermalStability.formatSummary(fastWarmPos))
 
-        val fastColdNeg = ThermalStability.evaluate(listOf(TempSample(0L, 40.0), TempSample(60_000L, 37.5)))
-        assertEquals(ThermalState.COLD, fastColdNeg.state)
-        assertEquals(-2.5, fastColdNeg.rateCPerMin!!, 1e-6)
+        val fastWarmNeg = ThermalStability.evaluate(listOf(TempSample(0L, 40.0), TempSample(60_000L, 37.5)))
+        assertEquals(ThermalState.WARMING, fastWarmNeg.state)
+        assertEquals(-2.5, fastWarmNeg.rateCPerMin!!, 1e-6)
 
         // 0.5 <= |dT/dt| < 2.0 C/min -> WARMING
         val exactWarmPos = ThermalStability.evaluate(listOf(TempSample(0L, 42.0), TempSample(120_000L, 43.0)))
@@ -508,17 +512,16 @@ class SweepFileParserAndUiLogicTest {
 
         val warmPos = ThermalStability.evaluate(listOf(TempSample(0L, 38.0), TempSample(60_000L, 39.2)))
         assertEquals(ThermalState.WARMING, warmPos.state)
-        assertEquals("39.2 °C · +1.2K/min", ThermalStability.formatSummary(warmPos))
+        assertEquals("39.2 °C · +1.2 K/min", ThermalStability.formatSummary(warmPos))
 
         val warmNeg = ThermalStability.evaluate(listOf(TempSample(0L, 42.0), TempSample(60_000L, 41.0)))
         assertEquals(ThermalState.WARMING, warmNeg.state)
-        assertEquals("41.0 °C · -1.0K/min", ThermalStability.formatSummary(warmNeg))
+        assertEquals("41.0 °C · -1.0 K/min", ThermalStability.formatSummary(warmNeg))
 
         // 0.2 <= |dT/dt| < 0.5 C/min -> READY
         val exactReadyPos = ThermalStability.evaluate(listOf(TempSample(0L, 0.0), TempSample(60_000L, 0.2)))
         assertEquals(ThermalState.READY, exactReadyPos.state)
         assertEquals(0.2, exactReadyPos.rateCPerMin!!, 1e-12)
-        assertFalse(exactReadyPos.isConverged)
 
         val readyPos = ThermalStability.evaluate(listOf(TempSample(0L, 45.0), TempSample(120_000L, 45.7)))
         assertEquals(ThermalState.READY, readyPos.state)
@@ -528,26 +531,22 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(ThermalState.READY, readyNeg.state)
         assertEquals("44.4 °C · Ready", ThermalStability.formatSummary(readyNeg))
 
-        // |dT/dt| < 0.2 C/min -> STABLE (and isConverged for span >= 60 s)
+        // |dT/dt| < 0.2 C/min -> STABLE
         val stableZero = ThermalStability.evaluate(listOf(TempSample(0L, 42.5), TempSample(120_000L, 42.5)))
         assertEquals(ThermalState.STABLE, stableZero.state)
-        assertTrue(stableZero.isConverged)
         assertEquals("42.5 °C · Stable", ThermalStability.formatSummary(stableZero))
 
         val stableSmallPos = ThermalStability.evaluate(listOf(TempSample(0L, 46.8), TempSample(120_000L, 47.1)))
         assertEquals(ThermalState.STABLE, stableSmallPos.state)
         assertEquals(0.15, stableSmallPos.rateCPerMin!!, 1e-6)
-        assertTrue(stableSmallPos.isConverged)
 
         val stableSmallNeg = ThermalStability.evaluate(listOf(TempSample(0L, 47.0), TempSample(120_000L, 46.8)))
         assertEquals(ThermalState.STABLE, stableSmallNeg.state)
         assertEquals(-0.1, stableSmallNeg.rateCPerMin!!, 1e-6)
-        assertTrue(stableSmallNeg.isConverged)
 
-        // Short span (20 s < 60 s) can still classify STABLE but isConverged stays false
+        // Short span (20 s) meets minimum window and classifies STABLE
         val stableShortSpan = ThermalStability.evaluate(listOf(TempSample(0L, 47.0), TempSample(20_000L, 47.0)))
         assertEquals(ThermalState.STABLE, stableShortSpan.state)
-        assertFalse(stableShortSpan.isConverged)
 
         // CALIBRATION_WARNING: |T - T_cal| > 2.0 (strict >)
         val calBoundary = ThermalStability.evaluate(
@@ -615,11 +614,11 @@ class SweepFileParserAndUiLogicTest {
         val series = ThermalStability.buildPlotSeries(history)
         assertEquals(5, series.size)
         assertEquals(0.0, series[0].elapsedSec, 1e-9)
-        assertEquals(ThermalState.COLD, series[0].state)
+        assertEquals(ThermalState.UNKNOWN, series[0].state)
         assertNull(series[0].rateCPerMin)
         assertEquals(120.0, series[1].elapsedSec, 1e-9)
         assertEquals(5.55, series[1].rateCPerMin!!, 1e-6)
-        assertEquals(ThermalState.COLD, series[1].state)
+        assertEquals(ThermalState.WARMING, series[1].state)
         assertEquals(1320.0, series[4].elapsedSec, 1e-9)
         assertEquals(0.1, series[4].rateCPerMin!!, 1e-6)
         assertEquals(ThermalState.STABLE, series[4].state)
@@ -641,10 +640,18 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(20.0 to 50.0, ThermalStability.computeTempAxisRange(listOf(20.3, 47.2)))
         assertEquals(10.0 to 60.0, ThermalStability.computeTempAxisRange(listOf(15.0, 52.0)))
 
-        assertEquals(0.0 to 2.0, ThermalStability.computeRateAxisRange(emptyList()))
-        assertEquals(0.0 to 10.0, ThermalStability.computeRateAxisRange(listOf(0.05, 8.6)))
-        assertEquals(0.0 to 1.0, ThermalStability.computeRateAxisRange(listOf(0.1, 0.3)))
-        assertEquals(-2.0 to 3.0, ThermalStability.computeRateAxisRange(listOf(-1.2, 2.4)))
+        assertEquals(0.01 to 10.0, ThermalStability.computeRateAxisRange(emptyList()))
+        assertEquals(0.01 to 10.0, ThermalStability.computeRateAxisRange(listOf(0.05, 8.6)))
+        assertEquals(0.01 to 1.0, ThermalStability.computeRateAxisRange(listOf(0.1, 0.3)))
+        assertEquals(0.01 to 10.0, ThermalStability.computeRateAxisRange(listOf(-1.2, 2.4)))
+        assertEquals(0.01 to 100.0, ThermalStability.computeRateAxisRange(listOf(0.2, 14.5)))
+
+        assertEquals(listOf(0.01, 0.1, 1.0), ThermalStability.computeLogRateTicks(0.01, 1.0))
+        assertEquals(listOf(0.01, 0.1, 1.0, 10.0), ThermalStability.computeLogRateTicks(0.01, 10.0))
+        assertEquals(0.0, ThermalStability.normalizedLogRateFraction(0.0, 0.01, 10.0), 1e-9)
+        assertEquals(1.0 / 3.0, ThermalStability.normalizedLogRateFraction(0.1, 0.01, 10.0), 1e-9)
+        assertEquals(2.0 / 3.0, ThermalStability.normalizedLogRateFraction(-1.0, 0.01, 10.0), 1e-9)
+        assertEquals(1.0, ThermalStability.normalizedLogRateFraction(10.0, 0.01, 10.0), 1e-9)
 
         // Updated 0-30 min heating pass fit accuracy
         assertEquals(20.30, ThermalStability.fittedModelTempC(0.0), 0.01)
@@ -660,7 +667,7 @@ class SweepFileParserAndUiLogicTest {
         assertEquals(0.194, ThermalStability.fittedModelRateCPerMin(1140.0), 0.01)
         assertEquals(0.048, ThermalStability.fittedModelRateCPerMin(1800.0), 0.01)
 
-        // 10s-sampled progression: COLD (1m) -> WARMING (6m) -> READY (15m) -> STABLE (21m & 30m)
+        // 10s-sampled progression: WARMING (1m & 6m) -> READY (15m) -> STABLE (21m & 30m)
         var simHistory = emptyList<TempSample>()
         fun sampleAtMinute(min: Int): ThermalStatus {
             val endSec = min * 60
@@ -674,14 +681,14 @@ class SweepFileParserAndUiLogicTest {
             }
             return ThermalStability.evaluate(simHistory)
         }
-        assertEquals(ThermalState.COLD, sampleAtMinute(1).state)
+        assertEquals(ThermalState.WARMING, sampleAtMinute(1).state)
         assertEquals(ThermalState.WARMING, sampleAtMinute(6).state)
         assertEquals(ThermalState.READY, sampleAtMinute(15).state)
         assertEquals(ThermalState.STABLE, sampleAtMinute(21).state)
         assertEquals(ThermalState.STABLE, sampleAtMinute(30).state)
 
-        val logNoRate = ThermalStability.formatConsoleLogLine(0.0, ThermalStatus(24.0, ThermalState.COLD, null))
-        assertEquals("THERMAL t=0s T=24.0C dT=-- state=COLD", logNoRate)
+        val logNoRate = ThermalStability.formatConsoleLogLine(0.0, ThermalStatus(24.0, ThermalState.UNKNOWN, null))
+        assertEquals("THERMAL t=0s T=24.0C dT=-- state=UNKNOWN", logNoRate)
         val logWithRate = ThermalStability.formatConsoleLogLine(180.0, ThermalStatus(34.4, ThermalState.WARMING, 1.35))
         assertEquals("THERMAL t=180s T=34.4C dT=+1.35C/m state=WARMING", logWithRate)
         val logCalWarn = ThermalStability.formatConsoleLogLine(
@@ -699,23 +706,22 @@ class SweepFileParserAndUiLogicTest {
     }
 
     @Test
-    fun `thermal usability palettes map cold blue warming orange ready lime stable emerald and cal warn red`() {
+    fun `thermal usability palettes map unknown neutral warming orange ready lime stable emerald and cal warn red`() {
         listOf(DarkVnaPalette, LightVnaPalette).forEach { palette ->
-            val cold = palette.thermalColor(ThermalState.COLD)
+            val unknown = palette.thermalColor(ThermalState.UNKNOWN)
             val warming = palette.thermalColor(ThermalState.WARMING)
             val ready = palette.thermalColor(ThermalState.READY)
             val stable = palette.thermalColor(ThermalState.STABLE)
             val calWarn = palette.thermalCalWarn
 
-            assertEquals(palette.thermalCold, cold)
+            assertEquals(palette.textSubtle, unknown)
             assertEquals(palette.thermalWarming, warming)
             assertEquals(palette.thermalReady, ready)
             assertEquals(palette.thermalStable, stable)
 
-            // All 5 semantic colors must be visually distinct
-            assertEquals(5, setOf(cold, warming, ready, stable, calWarn).size)
-            // Semantic dominance: cold blue, stable green, calWarn red
-            assertTrue("Cold should be blue-dominant", cold.blue > cold.red)
+            // All 4 semantic active colors must be visually distinct
+            assertEquals(4, setOf(warming, ready, stable, calWarn).size)
+            // Semantic dominance: stable green, ready green-over-blue, calWarn red
             assertTrue("Stable should be green-dominant", stable.green > stable.red && stable.green > stable.blue)
             assertTrue("Ready should be green-dominant over blue", ready.green > ready.blue)
             assertTrue("CalWarn should be red-dominant", calWarn.red > calWarn.green && calWarn.red > calWarn.blue)
@@ -860,8 +866,8 @@ class SweepFileParserAndUiLogicTest {
         assertFalse(CalibrationBlocks.coversRange(listOf(1_000_000L to 30_000_000L, 100_000_000L to 300_000_000L), 20_000_000L, 150_000_000L))
 
         assertEquals("6/6 (1M–3G)", CalibrationBlocks.formatCoverageSummary(CalibrationBlocks.ALL_IDS))
-        assertEquals("4/6 (1M–1G)", CalibrationBlocks.formatCoverageSummary(CalibrationBlocks.HF_TO_UHF_IDS))
-        assertEquals("1/6 (1M–30M)", CalibrationBlocks.formatCoverageSummary(CalibrationBlocks.HF_ONLY_IDS))
+        assertEquals("4/6 (1M–1G)", CalibrationBlocks.formatCoverageSummary(setOf("hf", "low_vhf", "vhf", "uhf")))
+        assertEquals("1/6 (1M–30M)", CalibrationBlocks.formatCoverageSummary(setOf("hf")))
         assertEquals("2/6 (HF, VHF)", CalibrationBlocks.formatCoverageSummary(setOf("hf", "vhf")))
         assertEquals("1M–40M", CalibrationBlocks.formatCoverageSummary(emptyList(), 1_000_000L, 40_000_000L))
         assertEquals("Not calibrated", CalibrationBlocks.formatCoverageSummary(emptyList()))
@@ -908,7 +914,7 @@ class SweepFileParserAndUiLogicTest {
     }
 
     @Test
-    fun `chart math computeGridTicks and niceSymmetricLimit emit clean round multiples`() {
+    fun `chart math computeGridTicks emits clean round multiples`() {
         val freqTicks = ChartMath.computeGridTicks(1_000_000.0, 40_000_000.0, 4)
         assertEquals(listOf(10_000_000.0, 20_000_000.0, 30_000_000.0, 40_000_000.0), freqTicks)
 
@@ -920,11 +926,6 @@ class SweepFileParserAndUiLogicTest {
 
         val ohmTicks = ChartMath.computeGridTicks(-100.0, 100.0, 4)
         assertEquals(listOf(-100.0, -50.0, 0.0, 50.0, 100.0), ohmTicks)
-
-        assertEquals(2.0, ChartMath.niceSymmetricLimit(0.8, 2.0), 1e-9)
-        assertEquals(4.0, ChartMath.niceSymmetricLimit(3.1, 2.0), 1e-9)
-        assertEquals(5.0, ChartMath.niceSymmetricLimit(4.2, 2.0), 1e-9)
-        assertEquals(10.0, ChartMath.niceSymmetricLimit(6.2, 2.0), 1e-9)
     }
 
     @Test
@@ -1104,9 +1105,10 @@ class SweepFileParserAndUiLogicTest {
             minAbsXFreqHz = 26_000_000L,
         )
 
-        assertTrue(buildRlcResonanceAnnotations(samples, analysis, showResonanceMarkers = false).isEmpty())
+        val detectedRes = TinyDsp.detectS11Resonances(samples)
+        assertTrue(buildRlcResonanceAnnotations(detectedRes, samples.size, analysis, showResonanceMarkers = false).isEmpty())
 
-        val anns = buildRlcResonanceAnnotations(samples, analysis, showResonanceMarkers = true)
+        val anns = buildRlcResonanceAnnotations(detectedRes, samples.size, analysis, showResonanceMarkers = true)
         assertEquals(2, anns.size)
         assertEquals(25, anns[0].index)
         assertEquals(75, anns[1].index)
@@ -1153,16 +1155,14 @@ class SweepFileParserAndUiLogicTest {
                 p.traceCompare,
             )
             assertEquals("Expected 8 distinct trace colors (isDark=${p.isDark})", 8, traceColors.toSet().size)
+            assertEquals(p.traceRl, s11TraceColor(S11TraceKey.RETURN_LOSS, p))
+            assertEquals(p.traceSwr, s11TraceColor(S11TraceKey.SWR, p))
+            assertEquals(p.traceR, s11TraceColor(S11TraceKey.R, p))
+            assertEquals(p.traceX, s11TraceColor(S11TraceKey.X, p))
+            assertEquals(p.traceZMag, s11TraceColor(S11TraceKey.Z_MAG, p))
+            assertEquals(p.tracePhase, s11TraceColor(S11TraceKey.PHASE, p))
+            assertEquals(p.traceRaw, s11TraceColor(S11TraceKey.RAW_MAG, p))
         }
-        assertEquals(0xFFFF3232, S11TraceKey.RETURN_LOSS.colorHex)
-        assertEquals(0xFFFFFF00, S11TraceKey.SWR.colorHex)
-        assertEquals(0xFFFFA500, S11TraceKey.R.colorHex)
-        assertEquals(0xFF6464FF, S11TraceKey.X.colorHex)
-        assertEquals(0xFF64FAFA, S11TraceKey.Z_MAG.colorHex)
-        assertEquals(0xFF19FF19, S11TraceKey.PHASE.colorHex)
-        assertEquals(0xFFCBD5E1, S11TraceKey.RAW_MAG.colorHex)
-        assertEquals(0xFFFF3232, S21TraceKey.TRANSMISSION_LOSS.colorHex)
-        assertEquals(0xFF19FF19, S21TraceKey.PHASE.colorHex)
     }
 
     @Test
@@ -1479,6 +1479,127 @@ class SweepFileParserAndUiLogicTest {
             applicationId = "io.github.byteneumann.minivnatinygui",
         )
         assertEquals("1.1 (2)", info.formatVersionLabel())
+    }
+
+    @Test
+    fun `analyzeAntennaCheck interpolates asymmetric downward SWR crossing accurately`() {
+        // 144.0M: SWR=10.0, 145.0M: SWR=1.9 -> crossing fraction from b to a = (2.0 - 1.9) / (10.0 - 1.9) = 0.1 / 8.1
+        val samples = listOf(
+            makeS11Point(144_000_000L, 9.0 / 11.0, 0.0), // SWR = 10.0
+            makeS11Point(145_000_000L, 0.9 / 2.9, 0.0),  // SWR = 1.9
+        )
+        val res = TinyDsp.analyzeAntennaCheck(samples, 2.0)!!
+        assertTrue(res.hasAnyOk)
+        assertFalse(res.isFullBandOk)
+        val expectedFrac = (2.0 - 1.9) / (10.0 - 1.9)
+        assertEquals(expectedFrac, res.bandCoveredFraction, 1e-6)
+        val expectedLowHz = 145_000_000.0 - expectedFrac * 1_000_000.0
+        assertEquals(expectedLowHz, res.swr2LowHz!!, 1.0)
+    }
+
+    @Test
+    fun `parseDecimalOrNull accepts comma and dot and rejects invalid or non-finite input`() {
+        assertEquals(145.5, RfFormatters.parseDecimalOrNull("145.5")!!, 1e-9)
+        assertEquals(145.5, RfFormatters.parseDecimalOrNull(" 145,5 ")!!, 1e-9)
+        assertNull(RfFormatters.parseDecimalOrNull(""))
+        assertNull(RfFormatters.parseDecimalOrNull("abc"))
+        assertNull(RfFormatters.parseDecimalOrNull("NaN"))
+        assertNull(RfFormatters.parseDecimalOrNull("Infinity"))
+    }
+
+    @Test
+    fun `sweep file parser enforces sample cap and rejects out-of-range dB`() {
+        val sb = StringBuilder("# HZ S RI R 50\n")
+        for (i in 0..50_000) {
+            sb.append("${1_000_000L + i} 0.1 0.0\n")
+        }
+        var threwCap = false
+        try {
+            SweepFileParser.parse(sb.toString(), "huge.s1p")
+        } catch (_: IllegalArgumentException) {
+            threwCap = true
+        }
+        assertTrue("Expected >50000 sample cap rejection", threwCap)
+
+        val badDb = """
+            # MHZ S DB R 50
+            14.0 500.0 0.0
+        """.trimIndent()
+        val parsedClamped = SweepFileParser.parse(badDb, "clamped.s1p") as ImportedSweep.S11
+        assertEquals(1, parsedClamped.sweep.samples.size)
+        assertTrue(parsedClamped.sweep.samples[0].mag <= 1.0)
+        assertTrue(parsedClamped.sweep.samples[0].returnLossDb.isFinite())
+    }
+
+    @Test
+    fun `launchExclusiveJob handles synchronous immediate dispatch and supersedes prior job cleanly`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var current: Job? = null
+            var seenSameDuringBlock = false
+
+            // 1. Synchronous entry with prev == null must not fail and must expose self in current slot
+            val syncJob = launchExclusiveJob(
+                scope = scope,
+                getCurrent = { current },
+                setCurrent = { current = it },
+            ) { self ->
+                seenSameDuringBlock = (current === self)
+            }
+            syncJob.join()
+            assertTrue("Expected getCurrent() === self inside block", seenSameDuringBlock)
+            assertNull("Expected slot cleared in finally after completion", current)
+
+            // 2. Synchronous early return clears slot cleanly
+            val earlyJob = launchExclusiveJob(
+                scope = scope,
+                getCurrent = { current },
+                setCurrent = { current = it },
+            ) {
+                return@launchExclusiveJob
+            }
+            earlyJob.join()
+            assertNull(current)
+
+            // 3. Second job cancels/joins first; first job's finally must not clear second job's slot
+            val firstStarted = CompletableDeferred<Unit>()
+            val firstCancelled = CompletableDeferred<Unit>()
+            val secondGate = CompletableDeferred<Unit>()
+            var secondSawFirstCancelled = false
+
+            val job1 = launchExclusiveJob(
+                scope = scope,
+                getCurrent = { current },
+                setCurrent = { current = it },
+            ) {
+                firstStarted.complete(Unit)
+                try {
+                    CompletableDeferred<Unit>().await()
+                } finally {
+                    firstCancelled.complete(Unit)
+                }
+            }
+            firstStarted.await()
+            assertTrue(current === job1)
+
+            val job2 = launchExclusiveJob(
+                scope = scope,
+                getCurrent = { current },
+                setCurrent = { current = it },
+            ) { self ->
+                secondSawFirstCancelled = firstCancelled.isCompleted
+                assertTrue(current === self)
+                secondGate.await()
+            }
+            assertTrue("Expected slot to point to job2 immediately", current === job2)
+            secondGate.complete(Unit)
+            job2.join()
+            assertTrue("Expected job1 cancelled before job2 body ran", secondSawFirstCancelled)
+            assertTrue(job1.isCancelled)
+            assertNull("Expected slot cleared after job2 finishes", current)
+        } finally {
+            scope.cancel()
+        }
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {

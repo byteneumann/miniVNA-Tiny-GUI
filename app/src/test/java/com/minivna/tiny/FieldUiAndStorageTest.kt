@@ -3,8 +3,10 @@ package com.minivna.tiny
 import com.minivna.tiny.dsp.Complex
 import com.minivna.tiny.dsp.S11Point
 import com.minivna.tiny.dsp.TinyDsp
+import com.minivna.tiny.format.RfFormatters
+import com.minivna.tiny.storage.StorageMediaType
+import com.minivna.tiny.storage.StorageSettings
 import com.minivna.tiny.storage.VnaFileStorage
-import com.minivna.tiny.ui.format.RfFormatters
 import com.minivna.tiny.viewmodel.DbScaleMode
 import com.minivna.tiny.viewmodel.SwrScaleMode
 import com.minivna.tiny.viewmodel.VnaBandPresets
@@ -46,33 +48,43 @@ class FieldUiAndStorageTest {
     }
 
     @Test
-    fun `file storage helpers sanitize subfolder names and build clean filenames`() {
-        assertEquals("miniVNA-Tiny", VnaFileStorage.sanitizeSubfolder(""))
-        assertEquals("miniVNA-Tiny", VnaFileStorage.sanitizeSubfolder("   "))
-        assertEquals("Field_Site_1", VnaFileStorage.sanitizeSubfolder("Field/Site:1*"))
-        assertEquals("Test_Dir", VnaFileStorage.sanitizeSubfolder("../Test..Dir"))
-
+    fun `file storage helpers sanitize filename components and handle legacy app-private paths`() {
         val cal = Calendar.getInstance(TimeZone.getDefault()).apply {
             set(2026, Calendar.DECEMBER, 17, 9, 5, 3)
             set(Calendar.MILLISECOND, 0)
         }
         val fileName = VnaFileStorage.buildTimestampedFileName("miniVNA_S11", ".s1p", cal.timeInMillis)
         assertEquals("miniVNA_S11_20261217_090503.s1p", fileName)
+
+        val sanitized = VnaFileStorage.buildTimestampedFileName("../evil..prefix", "..s1p", cal.timeInMillis)
+        assertFalse("Must strip traversal sequences: $sanitized", sanitized.contains(".."))
+        assertFalse("Must strip slash: $sanitized", sanitized.contains("/"))
+
+        val defaults = StorageSettings()
+        assertEquals(
+            "App Storage / miniVNA-Tiny (Default — select custom folder for shared access)",
+            defaults.pathFor(StorageMediaType.SCREENSHOTS, isScopedStorage = false),
+        )
+        assertEquals(
+            "App Storage / miniVNA-Tiny (Default — select custom folder for shared access)",
+            defaults.pathFor(StorageMediaType.SWEEP_EXPORTS, isScopedStorage = false),
+        )
+        assertEquals(
+            "Pictures / miniVNA-Tiny (Default)",
+            defaults.pathFor(StorageMediaType.SCREENSHOTS, isScopedStorage = true),
+        )
     }
 
     @Test
-    fun `tree uri helpers describe usb-visible paths and gallery detection`() {
+    fun `tree uri helpers describe usb-visible paths`() {
         val picUri = "content://com.android.externalstorage.documents/tree/primary%3APictures%2FminiVNA"
         assertEquals("Internal Storage / Pictures / miniVNA", VnaFileStorage.describeTreeUri(picUri))
-        assertTrue(VnaFileStorage.isLikelyGalleryFolder(picUri))
 
         val docUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FFieldLogs"
         assertEquals("Internal Storage / Documents / FieldLogs", VnaFileStorage.describeTreeUri(docUri))
-        assertFalse(VnaFileStorage.isLikelyGalleryFolder(docUri))
 
         val sdUri = "content://com.android.externalstorage.documents/tree/1A2B-3C4D%3AVNA"
         assertEquals("Storage (1A2B-3C4D) / VNA", VnaFileStorage.describeTreeUri(sdUri))
-        assertFalse(VnaFileStorage.isLikelyGalleryFolder(sdUri))
     }
 
     @Test

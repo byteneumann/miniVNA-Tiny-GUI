@@ -627,4 +627,120 @@ class TinyDspAndCalibrationTest {
 
         tr.disconnect()
     }
+
+    @Test
+    fun `runIqAutoCalibration rejects empty or singular blocks cleanly`() {
+        val cfg = DspConfig()
+        val empty = RawScanBlock(ScanMode.S11, 100_000_000L, 200_000_000L, 0, 1, 40.0, 5.0, emptyList())
+        val valid = RawScanBlock(
+            ScanMode.S11,
+            100_000_000L,
+            200_000_000L,
+            2,
+            1,
+            40.0,
+            5.0,
+            listOf(
+                RawSample(100_000_000L, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0),
+                RawSample(200_000_000L, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0),
+            ),
+        )
+        var threwEmpty = false
+        try {
+            TinyDsp.runIqAutoCalibration(empty, valid, valid, valid, cfg)
+        } catch (_: IllegalArgumentException) {
+            threwEmpty = true
+        }
+        assertTrue("Expected empty block rejection", threwEmpty)
+
+        var threwSingular = false
+        try {
+            TinyDsp.runIqAutoCalibration(valid, valid, valid, valid, cfg)
+        } catch (_: IllegalStateException) {
+            threwSingular = true
+        }
+        assertTrue("Expected singular identical SOL standards rejection", threwSingular)
+    }
+
+    @Test
+    fun `calibration cached segment lookup handles unsorted and inverted segment bounds safely`() {
+        val segLow = com.minivna.tiny.dsp.S11CalSegment(
+            blockId = "low",
+            calTempC = 40.0,
+            startHz = 30_000_000L,
+            stopHz = 1_000_000L, // inverted bounds
+            numSamples = 2,
+            points = listOf(
+                S11ErrorTerms(1_000_000L, Complex.ZERO, Complex.ZERO, Complex(-1.0, 0.0)),
+                S11ErrorTerms(30_000_000L, Complex.ZERO, Complex.ZERO, Complex(-1.0, 0.0)),
+            ),
+        )
+        val segHigh = com.minivna.tiny.dsp.S11CalSegment(
+            blockId = "high",
+            calTempC = 40.0,
+            startHz = 30_000_000L,
+            stopHz = 100_000_000L,
+            numSamples = 2,
+            points = listOf(
+                S11ErrorTerms(30_000_000L, Complex.ZERO, Complex.ZERO, Complex(-1.0, 0.0)),
+                S11ErrorTerms(100_000_000L, Complex.ZERO, Complex.ZERO, Complex(-1.0, 0.0)),
+            ),
+        )
+        val cal = S11Calibration(
+            calTempC = 40.0,
+            startHz = 1_000_000L,
+            stopHz = 100_000_000L,
+            numSamples = 4,
+            points = emptyList(),
+            segments = listOf(segHigh, segLow),
+        )
+        assertTrue(cal.coversRange(1_000_000L, 100_000_000L))
+        val raw = RawScanBlock(
+            mode = ScanMode.S11,
+            startHz = 5_000_000L,
+            stopHz = 60_000_000L,
+            numSamples = 2,
+            tempC = 40.0,
+            samples = listOf(
+                RawSample(5_000_000L, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0),
+                RawSample(60_000_000L, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0),
+            ),
+        )
+        val sweep = TinyDsp.computeS11Sweep(raw, cal, DspConfig())
+        assertTrue(sweep.calibrated)
+        assertTrue(sweep.samples.all { it.mag.isFinite() })
+    }
+
+    @Test
+    fun `transmission line zizl guards extreme attenuation and invalid inputs without NaN`() {
+        val extreme = TransmissionLineZizl.deembedImpedanceZizl(
+            zMeasured = Complex(50.0, 10.0),
+            freqHz = 3_000_000_000.0,
+            lenFt = 100_000.0,
+            z0Hf = 50.0,
+            vfHf = 0.66,
+            k0 = 5.0,
+            k1 = 5.0,
+            k2 = 5.0,
+        )
+        assertTrue("Expected finite de-embedded Re, got ${extreme.re}", extreme.re.isFinite())
+        assertTrue("Expected finite de-embedded Im, got ${extreme.im}", extreme.im.isFinite())
+
+        var threwInvalidZ0 = false
+        try {
+            TransmissionLineZizl.transformImpedanceZizl(
+                zLoad = Complex(50.0, 0.0),
+                freqHz = 10_000_000.0,
+                lenFt = 10.0,
+                z0Hf = 0.0,
+                vfHf = 0.66,
+                k0 = 0.0,
+                k1 = 0.0,
+                k2 = 0.0,
+            )
+        } catch (_: IllegalArgumentException) {
+            threwInvalidZ0 = true
+        }
+        assertTrue("Expected z0Hf <= 0 rejection", threwInvalidZ0)
+    }
 }
