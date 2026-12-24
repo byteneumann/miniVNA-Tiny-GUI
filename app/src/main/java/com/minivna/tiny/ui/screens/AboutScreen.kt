@@ -502,7 +502,7 @@ private fun readAppInfo(context: Context): AboutAppInfo {
 }
 
 private val PREVIEW_APP_INFO = AboutAppInfo(
-    versionName = "1.1",
+    versionName = "1.1.0",
     versionCode = 2L,
     applicationId = "io.github.byteneumann.minivnatinygui",
 )

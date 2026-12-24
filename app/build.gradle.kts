@@ -14,7 +14,7 @@ android {
         minSdk = 24
         targetSdk = 37
         versionCode = 2
-        versionName = "1.1"
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -33,6 +33,30 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val hasDslSigningConfig = android.buildTypes.getByName("release").signingConfig != null
+        val apkSuffix = if (hasDslSigningConfig) {
+            null
+        } else {
+            providers.gradleProperty("android.injected.signing.store.file")
+                .map { if (it.isNotBlank()) ".apk" else "-unsigned.apk" }
+                .orElse("-unsigned.apk")
+        }
+        variant.outputs.forEach { output ->
+            output.outputFileName.set(
+                if (apkSuffix == null) {
+                    output.versionName.map { version -> "miniVNA-Tiny-GUI-$version.apk" }
+                } else {
+                    output.versionName.zip(apkSuffix) { version, suffix ->
+                        "miniVNA-Tiny-GUI-$version$suffix"
+                    }
+                }
+            )
+        }
     }
 }
 
