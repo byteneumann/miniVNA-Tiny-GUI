@@ -324,7 +324,7 @@ object ThermalStability {
             ThermalState.WARMING -> {
                 if (status.rateCPerMin != null) {
                     val rateStr = String.format(Locale.US, "%+.1f K/min", status.rateCPerMin)
-                    "$tempStr · $rateStr"
+                    "$tempStr $rateStr"
                 } else {
                     "$tempStr · Warming"
                 }

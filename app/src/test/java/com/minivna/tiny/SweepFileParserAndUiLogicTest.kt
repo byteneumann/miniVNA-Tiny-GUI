@@ -499,7 +499,7 @@ class SweepFileParserAndUiLogicTest {
 
         val fastWarmPos = ThermalStability.evaluate(listOf(TempSample(0L, 25.0), TempSample(60_000L, 28.5)))
         assertEquals(ThermalState.WARMING, fastWarmPos.state)
-        assertEquals("28.5 °C · +3.5 K/min", ThermalStability.formatSummary(fastWarmPos))
+        assertEquals("28.5 °C +3.5 K/min", ThermalStability.formatSummary(fastWarmPos))
 
         val fastWarmNeg = ThermalStability.evaluate(listOf(TempSample(0L, 40.0), TempSample(60_000L, 37.5)))
         assertEquals(ThermalState.WARMING, fastWarmNeg.state)
@@ -512,11 +512,11 @@ class SweepFileParserAndUiLogicTest {
 
         val warmPos = ThermalStability.evaluate(listOf(TempSample(0L, 38.0), TempSample(60_000L, 39.2)))
         assertEquals(ThermalState.WARMING, warmPos.state)
-        assertEquals("39.2 °C · +1.2 K/min", ThermalStability.formatSummary(warmPos))
+        assertEquals("39.2 °C +1.2 K/min", ThermalStability.formatSummary(warmPos))
 
         val warmNeg = ThermalStability.evaluate(listOf(TempSample(0L, 42.0), TempSample(60_000L, 41.0)))
         assertEquals(ThermalState.WARMING, warmNeg.state)
-        assertEquals("41.0 °C · -1.0 K/min", ThermalStability.formatSummary(warmNeg))
+        assertEquals("41.0 °C -1.0 K/min", ThermalStability.formatSummary(warmNeg))
 
         // 0.2 <= |dT/dt| < 0.5 C/min -> READY
         val exactReadyPos = ThermalStability.evaluate(listOf(TempSample(0L, 0.0), TempSample(60_000L, 0.2)))

@@ -560,26 +560,6 @@ private fun ThermalWarmupCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val footerText = if (state.thermalHistory.isEmpty()) {
-            "Polls every 10 s · Ready <0.5 · Stable <0.2 K/min"
-        } else {
-            val elapsedText = if (state.thermalHistory.size >= 2) {
-                val sec = ((state.thermalHistory.last().timestampMs - state.thermalHistory.first().timestampMs)
-                    .coerceAtLeast(0L)) / 1000.0
-                String.format(Locale.US, "%.1f min", sec / 60.0)
-            } else {
-                "0.0 min"
-            }
-            "${state.thermalHistory.size} pts · $elapsedText · 10 s polling"
-        }
-        Text(
-            text = footerText,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
