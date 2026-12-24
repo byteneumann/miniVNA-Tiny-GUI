@@ -357,6 +357,7 @@ class SweepFileParserAndUiLogicTest {
             listOf(RlcDisplayMode.SPLIT, RlcDisplayMode.PLOT, RlcDisplayMode.SMITH, RlcDisplayMode.INFO),
             RlcDisplayMode.entries,
         )
+        assertEquals(RlcDisplayMode.INFO, VnaUiState().rlcDisplayMode)
     }
 
     @Test
@@ -1600,6 +1601,27 @@ class SweepFileParserAndUiLogicTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `formatOhmsCompact and formatSigned handle NaN, ohms, kiloohms, and megaohms`() {
+        assertEquals("—", RfFormatters.formatOhmsCompact(Double.NaN))
+        assertEquals("—", RfFormatters.formatOhmsCompact(Double.POSITIVE_INFINITY))
+        assertEquals("—", RfFormatters.formatSigned(Double.NaN))
+        assertEquals("0.0Ω", RfFormatters.formatOhmsCompact(-0.0))
+        assertEquals("+50.0Ω", RfFormatters.formatOhmsCompact(50.0, signed = true))
+        assertEquals("1.50kΩ", RfFormatters.formatOhmsCompact(1_500.0))
+        assertEquals("-2.35kΩ", RfFormatters.formatOhmsCompact(-2_350.0, signed = true))
+        assertEquals("12.50MΩ", RfFormatters.formatOhmsCompact(12_500_000.0))
+        assertEquals("+12.50MΩ", RfFormatters.formatOhmsCompact(12_500_000.0, signed = true))
+    }
+
+    @Test
+    fun `findMatchingCoaxVfPreset supports decimal comma locale input`() {
+        val matched = findMatchingCoaxVfPreset("0,87")
+        assertNotNull(matched)
+        assertEquals("0.87", matched!!.vf)
+        assertTrue(matched.shortName.contains("Hyperflex"))
     }
 
     private fun makeS11Point(freqHz: Long, u: Double, v: Double): S11Point {

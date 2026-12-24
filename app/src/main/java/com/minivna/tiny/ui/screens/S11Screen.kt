@@ -742,6 +742,7 @@ internal fun buildS11ChartData(
                 else -> null
             },
             softMax = if (isSwrSoleAxis && swrScaleMode == SwrScaleMode.AUTO) 20.0 else null,
+            softAbsMax = if (key in S11_IMPEDANCE_TRACES && ohmScaleMode == ImpedanceScaleMode.AUTO) 2000.0 else null,
             includeZero = key == S11TraceKey.X || key == S11TraceKey.PHASE ||
                 (useOhmScale && ohmScaleMode != ImpedanceScaleMode.AUTO),
         )

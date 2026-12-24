@@ -281,4 +281,38 @@ class CalibrationStorageAndChartMathTest {
         CalibrationStorage.writeCalibrationJson(sw, profile)
         assertEquals(CalibrationStorage.serializeCalibrationJson(profile), sw.toString())
     }
+
+    @Test
+    fun `chart math softAbsMax clamps stopband impedance poles and formats k and M ticks`() {
+        assertEquals("10k", ChartMath.formatAxisTick(10_000.0, 20_000.0))
+        assertEquals("-25k", ChartMath.formatAxisTick(-25_000.0, 50_000.0))
+        assertEquals("2.5M", ChartMath.formatAxisTick(2_500_000.0, 5_000_000.0))
+        assertEquals("9500", ChartMath.formatAxisTick(9_500.0, 10_000.0))
+
+        // 1. Filter passband 10..200 ohm with stopband spikes -10M..+50M ohm
+        val filterVals = List(18) { i -> 10.0 + i * 10.0 } + listOf(-10_000_000.0, 50_000_000.0)
+        val clampedRange = ChartMath.computeAxisRange(
+            listOf(AxisSeriesInput(AxisSide.RIGHT, filterVals, softAbsMax = 2000.0, includeZero = true)),
+            AxisSide.RIGHT,
+        )!!
+        assertEquals(-2000.0 - 4000.0 * ChartMath.AUTO_BOTTOM_PAD_FRACTION, clampedRange.min, 1e-6)
+        assertEquals(2000.0 + 4000.0 * ChartMath.AUTO_TOP_PAD_FRACTION, clampedRange.max, 1e-6)
+
+        // 2. Normal 10..150 ohm sweep is completely unaffected by softAbsMax = 2000
+        val normalRange = ChartMath.computeAxisRange(
+            listOf(AxisSeriesInput(AxisSide.RIGHT, listOf(10.0, 80.0, 150.0), softAbsMax = 2000.0)),
+            AxisSide.RIGHT,
+        )!!
+        assertEquals(10.0 - 140.0 * ChartMath.AUTO_BOTTOM_PAD_FRACTION, normalRange.min, 1e-6)
+        assertEquals(150.0 + 140.0 * ChartMath.AUTO_TOP_PAD_FRACTION, normalRange.max, 1e-6)
+
+        // 3. All-high-impedance 10k ohm trace with a single 50M ohm spike stays around 10k-12k ohm
+        val highZVals = List(19) { 10_000.0 } + listOf(50_000_000.0)
+        val highZRange = ChartMath.computeAxisRange(
+            listOf(AxisSeriesInput(AxisSide.RIGHT, highZVals, softAbsMax = 2000.0)),
+            AxisSide.RIGHT,
+        )!!
+        assertTrue("Expected high-Z cap above 10k, got ${highZRange.max}", highZRange.max > 10_000.0)
+        assertTrue("Expected single 50M spike to be capped below 20k, got ${highZRange.max}", highZRange.max < 20_000.0)
+    }
 }

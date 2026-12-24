@@ -316,12 +316,18 @@ fun S21Screen(
             }
 
             val flt = state.s21FilterAnalysis
-            val filterLine = if (flt != null) {
-                "Peak ${RfFormatters.formatFixed(flt.peakLossDb, 2)}dB @ ${RfFormatters.formatFreqShort(flt.peakFreqHz.toDouble())} · " +
-                    "BW ${RfFormatters.formatFreqShort(flt.bwHz)} · " +
-                    "Q ${flt.qFactor?.let { RfFormatters.formatFixed(it, 1) } ?: "—"}"
-            } else {
-                "S21 Filter: run sweep to measure peak, -3 dB BW, and Q"
+            val uncalImpedanceHint = sweep != null &&
+                !sweep.calibrated &&
+                state.s21ActiveTraces.any { it in S21_IMPEDANCE_TRACES }
+            val filterLine = when {
+                flt != null -> {
+                    val base = "Peak ${RfFormatters.formatFixed(flt.peakLossDb, 2)}dB @ ${RfFormatters.formatFreqShort(flt.peakFreqHz.toDouble())} · " +
+                        "BW ${RfFormatters.formatFreqShort(flt.bwHz)} · " +
+                        "Q ${flt.qFactor?.let { RfFormatters.formatFixed(it, 1) } ?: "—"}"
+                    if (uncalImpedanceHint) "$base · Thru cal needed for Rs/Xs/|Z|" else base
+                }
+                uncalImpedanceHint -> "Thru cal needed for Rs/Xs/|Z|"
+                else -> "S21 Filter: run sweep to measure peak, -3 dB BW, and Q"
             }
             Text(
                 text = filterLine,
@@ -520,6 +526,7 @@ private fun buildS21ChartData(
                 useOhmScale -> ohmScaleMode.maxOhm
                 else -> null
             },
+            softAbsMax = if (key in S21_IMPEDANCE_TRACES && ohmScaleMode == ImpedanceScaleMode.AUTO) 2000.0 else null,
             includeZero = key == S21TraceKey.X || key == S21TraceKey.PHASE ||
                 (useOhmScale && ohmScaleMode != ImpedanceScaleMode.AUTO),
         )
@@ -580,13 +587,13 @@ private fun formatS21SelectedSegments(
             add(MarkerMetricSegment("∠${RfFormatters.formatFixed(pt.phaseDeg, 0)}°", s21TraceColor(S21TraceKey.PHASE, colors)))
         }
         if (S21TraceKey.R in activeTraces) {
-            add(MarkerMetricSegment("Rs$hs${RfFormatters.formatFixed(pt.r, 1)}Ω", s21TraceColor(S21TraceKey.R, colors)))
+            add(MarkerMetricSegment("Rs$hs${RfFormatters.formatOhmsCompact(pt.r)}", s21TraceColor(S21TraceKey.R, colors)))
         }
         if (S21TraceKey.X in activeTraces) {
-            add(MarkerMetricSegment("Xs$hs${RfFormatters.formatSigned(pt.x, 1)}Ω", s21TraceColor(S21TraceKey.X, colors)))
+            add(MarkerMetricSegment("Xs$hs${RfFormatters.formatOhmsCompact(pt.x, signed = true)}", s21TraceColor(S21TraceKey.X, colors)))
         }
         if (S21TraceKey.Z_MAG in activeTraces) {
-            add(MarkerMetricSegment("|Z|$hs${RfFormatters.formatFixed(pt.zMag, 1)}Ω", s21TraceColor(S21TraceKey.Z_MAG, colors)))
+            add(MarkerMetricSegment("|Z|$hs${RfFormatters.formatOhmsCompact(pt.zMag)}", s21TraceColor(S21TraceKey.Z_MAG, colors)))
         }
         if (S21TraceKey.RAW_MAG in activeTraces) {
             add(MarkerMetricSegment("Raw$hs${RfFormatters.formatEng(pt.rawMag)}", s21TraceColor(S21TraceKey.RAW_MAG, colors)))

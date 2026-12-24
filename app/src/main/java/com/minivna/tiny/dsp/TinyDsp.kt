@@ -291,6 +291,7 @@ data class ComponentResonanceAnalysis(
     val fParallelHz: Double?,
     val xCrossings: List<XCrossing>,
     val minAbsXFreqHz: Long,
+    val parasiticEslH: Double? = null,
 )
 
 data class S21FilterAnalysis(
@@ -1114,14 +1115,16 @@ object TinyDsp {
                 val transmissionLossDb = max(20.0 * log10(max(mag, 1e-6)), cfg.maxLossDb)
                 val phaseDeg = wrapPhase180(s21.argDeg() + segIfPhaseOffsetDeg)
                 val s21Corr = Complex.fromPolar(mag, phaseDeg * PI / 180.0)
-                var r = 0.0
-                var x = 0.0
-                var zMag = 0.0
+                var r = Double.NaN
+                var x = Double.NaN
+                var zMag = Double.NaN
                 if (mag > 1e-6) {
                     val z = z0.scale(2.0) * ((Complex.ONE - s21Corr) / s21Corr)
-                    r = z.re
-                    x = z.im
-                    zMag = hypot(r, x)
+                    if (z.re.isFinite() && z.im.isFinite()) {
+                        r = z.re
+                        x = z.im
+                        zMag = hypot(r, x)
+                    }
                 }
                 S21Point(
                     frequencyHz = rawSample.frequencyHz,
@@ -1149,9 +1152,9 @@ object TinyDsp {
                     mag = mag,
                     transmissionLossDb = transmissionLossDb,
                     phaseDeg = wrapPhase180(rawPhaseDeg),
-                    r = 0.0,
-                    x = 0.0,
-                    zMag = 0.0,
+                    r = Double.NaN,
+                    x = Double.NaN,
+                    zMag = Double.NaN,
                 )
             }
         }
@@ -1341,7 +1344,7 @@ object TinyDsp {
         val csF = if (omega > 0.0 && xs < -1e-9) -1.0 / (omega * xs) else null
         val qComponent = if (rs > 1e-6) abs(xs) / rs else null
         val rp = if (rs > 1e-6) rs * (1.0 + (xs / rs) * (xs / rs)) else null
-        val xp = if (rp != null && abs(xs) > 1e-6) (rp * rs) / xs else null
+        val xp = if (abs(xs) > 1e-6) (rs * rs + xs * xs) / xs else null
         return RlcPointAnalysis(
             frequencyHz = sample.frequencyHz,
             rs = rs,
@@ -1367,8 +1370,6 @@ object TinyDsp {
         var maxAbsX = 0.0
         var minAbsX = Double.POSITIVE_INFINITY
         var minAbsXIdx = 0
-        var nearest50Idx = 0
-        var min50Dist = Double.POSITIVE_INFINITY
 
         for (i in samples.indices) {
             val s = samples[i]
@@ -1379,11 +1380,6 @@ object TinyDsp {
             if (ax < minAbsX) {
                 minAbsX = ax
                 minAbsXIdx = i
-            }
-            val d50 = abs(s.zMag - 50.0)
-            if (d50 < min50Dist) {
-                min50Dist = d50
-                nearest50Idx = i
             }
             if (i > 0) {
                 val prev = samples[i - 1]
@@ -1431,57 +1427,94 @@ object TinyDsp {
         val qResonator = if (bwHz != null) fCenterHz.toDouble() / bwHz else null
 
         val midIdx = samples.size / 2
-        var posCount = 0
-        var negCount = 0
-        for (s in samples) {
-            if (s.x > 2.0) posCount++
-            else if (s.x < -2.0) negCount++
+        val firstSrfCrossing = xCrossings.firstOrNull { c ->
+            c.index >= 2 && samples.subList(0, c.index).any { abs(it.x) >= 3.0 }
         }
+        val preSrfSamples = if (firstSrfCrossing != null) samples.subList(0, firstSrfCrossing.index) else samples
+        val prePosCount = preSrfSamples.count { it.x > 2.0 }
+        val preNegCount = preSrfSamples.count { it.x < -2.0 }
 
-        var componentType = "Resistor"
-        var primaryValue = PrimaryComponentValue(label = "R", value = samples[midIdx].r, unit = "Ω")
+        val componentType: String
+        val primaryValue: PrimaryComponentValue
         var parasiticCpF: Double? = null
+        var parasiticEslH: Double? = null
         var srfHz: Double? = null
 
         if (maxAbsX < 10.0) {
             componentType = "Resistor"
             val rAvg = samples.sumOf { it.r } / samples.size.toDouble()
             primaryValue = PrimaryComponentValue(label = "R", value = rAvg, unit = "Ω")
-        } else if (posCount >= negCount && (xCrossings.isEmpty() || posCount > samples.size * 0.25)) {
+        } else if (prePosCount > preNegCount || (prePosCount == preNegCount && preSrfSamples.first().x >= 0.0)) {
             componentType = "Inductor"
-            val evalSample = when {
-                samples[nearest50Idx].x > 2.0 -> samples[nearest50Idx]
-                else -> samples.firstOrNull { it.x > 5.0 } ?: samples[midIdx]
+            val srfCross = xCrossings.firstOrNull { c ->
+                c.slope == "down" && c.index >= 2 && samples.subList(0, c.index).any { it.x > 2.0 }
             }
+            val detectedSrf = srfCross?.frequencyHz?.takeIf { it > 0.0 }
+            val preLimit = srfCross?.index ?: samples.size
+            val basePool = samples.subList(0, preLimit).filter { it.x > 2.0 }
+            val bandPool = if (detectedSrf != null) {
+                basePool.filter { it.frequencyHz.toDouble() <= 0.55 * detectedSrf }.ifEmpty { basePool }
+            } else {
+                basePool
+            }
+            val reactPool = bandPool.filter { it.x >= 0.5 * it.r }.ifEmpty { bandPool }
+            val evalSample = reactPool.minByOrNull { abs(it.x - 50.0) }
+                ?: samples.firstOrNull { it.x > 5.0 }
+                ?: samples[midIdx]
             val omega = 2.0 * PI * evalSample.frequencyHz.toDouble()
-            val lH = if (omega > 0.0 && evalSample.x > 1e-6) evalSample.x / omega else 0.0
+            val lRaw = if (omega > 0.0 && evalSample.x > 1e-6) evalSample.x / omega else 0.0
+            val lH = if (detectedSrf != null && evalSample.frequencyHz.toDouble() < 0.85 * detectedSrf) {
+                val ratio = evalSample.frequencyHz.toDouble() / detectedSrf
+                lRaw * (1.0 - ratio * ratio)
+            } else {
+                lRaw
+            }
             primaryValue = PrimaryComponentValue(
                 label = "L",
                 value = lH,
                 unit = "H",
                 evalFreqHz = evalSample.frequencyHz,
             )
-            val srfCross = xCrossings.firstOrNull { it.frequencyHz > evalSample.frequencyHz.toDouble() }
-            if (srfCross != null && lH > 0.0 && srfCross.frequencyHz > 0.0) {
-                srfHz = srfCross.frequencyHz
-                parasiticCpF = 1.0 / ((2.0 * PI * srfHz).pow(2) * lH)
+            if (detectedSrf != null && lH > 0.0) {
+                srfHz = detectedSrf
+                parasiticCpF = 1.0 / ((2.0 * PI * detectedSrf).pow(2) * lH)
             }
-        } else if (negCount > posCount) {
+        } else {
             componentType = "Capacitor"
-            val evalSample = when {
-                samples[nearest50Idx].x < -2.0 -> samples[nearest50Idx]
-                else -> samples.firstOrNull { it.x < -5.0 }
-                    ?: samples.firstOrNull { it.x < -1e-6 }
-                    ?: samples[midIdx]
+            val srfCross = xCrossings.firstOrNull { c ->
+                c.slope == "up" && c.index >= 2 && samples.subList(0, c.index).any { it.x < -2.0 }
             }
+            val detectedSrf = srfCross?.frequencyHz?.takeIf { it > 0.0 }
+            val preLimit = srfCross?.index ?: samples.size
+            val basePool = samples.subList(0, preLimit).filter { it.x < -2.0 }
+            val bandPool = if (detectedSrf != null) {
+                basePool.filter { it.frequencyHz.toDouble() <= 0.55 * detectedSrf }.ifEmpty { basePool }
+            } else {
+                basePool
+            }
+            val reactPool = bandPool.filter { abs(it.x) >= 0.5 * it.r }.ifEmpty { bandPool }
+            val evalSample = reactPool.minByOrNull { abs(abs(it.x) - 50.0) }
+                ?: samples.firstOrNull { it.x < -5.0 }
+                ?: samples.firstOrNull { it.x < -1e-6 }
+                ?: samples[midIdx]
             val omega = 2.0 * PI * evalSample.frequencyHz.toDouble()
-            val cF = if (omega > 0.0 && evalSample.x < -1e-6) -1.0 / (omega * evalSample.x) else 0.0
+            val cRaw = if (omega > 0.0 && evalSample.x < -1e-6) -1.0 / (omega * evalSample.x) else 0.0
+            val cF = if (detectedSrf != null && evalSample.frequencyHz.toDouble() < 0.85 * detectedSrf) {
+                val ratio = evalSample.frequencyHz.toDouble() / detectedSrf
+                cRaw * (1.0 - ratio * ratio)
+            } else {
+                cRaw
+            }
             primaryValue = PrimaryComponentValue(
                 label = "C",
                 value = cF,
                 unit = "F",
                 evalFreqHz = evalSample.frequencyHz,
             )
+            if (detectedSrf != null && cF > 0.0) {
+                srfHz = detectedSrf
+                parasiticEslH = 1.0 / ((2.0 * PI * detectedSrf).pow(2) * cF)
+            }
         }
 
         val fSeriesHz = xCrossings.getOrNull(0)?.frequencyHz ?: fCenterHz.toDouble()
@@ -1503,6 +1536,7 @@ object TinyDsp {
             fParallelHz = fParallelHz,
             xCrossings = xCrossings,
             minAbsXFreqHz = samples[minAbsXIdx].frequencyHz,
+            parasiticEslH = parasiticEslH,
         )
     }
 
@@ -1563,17 +1597,32 @@ object TinyDsp {
     ): CableAnalysisResult? {
         if (samples.size < 20) return null
 
-        val skipStart = min(10, floor(samples.size * 0.04).toInt())
-        val downCrossings = mutableListOf<CableCrossing>()
-        val upCrossings = mutableListOf<CableCrossing>()
+        val hystDeg = 30.0
+        val stateReady = 0
+        val stateWaitNeg = 1
+        val stateWaitPos = 2
 
-        for (i in max(1, skipStart) until samples.size) {
+        val skipStart = min(10, floor(samples.size * 0.04).toInt())
+        val startIdx = max(1, skipStart)
+        val downCrossings = mutableListOf<CableCrossing>()
+        val wrapCrossings = mutableListOf<Double>()
+
+        val initPhase = samples[startIdx - 1].phaseDeg
+        var downState = when {
+            initPhase > 0.0 -> stateReady
+            initPhase <= -hystDeg -> stateWaitPos
+            else -> stateWaitNeg
+        }
+        var wrapState = if (initPhase < 0.0) stateReady else stateWaitNeg
+
+        for (i in startIdx until samples.size) {
             val prev = samples[i - 1]
             val curr = samples[i]
             val p0 = prev.phaseDeg
             val p1 = curr.phaseDeg
+            if (!p0.isFinite() || !p1.isFinite()) continue
 
-            if (p0 > 0.0 && p1 <= 0.0 && p0 - p1 < 180.0) {
+            if (downState == stateReady && p0 > 0.0 && p1 <= 0.0 && (p0 - p1) < 180.0) {
                 val t = p0 / (p0 - p1)
                 val fCross = prev.frequencyHz + t * (curr.frequencyHz - prev.frequencyHz)
                 val rlDb = prev.returnLossDb + t * (curr.returnLossDb - prev.returnLossDb)
@@ -1584,47 +1633,98 @@ object TinyDsp {
                         oneWayLossDb = max(0.0, -rlDb / 2.0),
                     ),
                 )
-            } else if (p0 < 0.0 && p1 >= 0.0 && p1 - p0 < 180.0) {
-                val t = -p0 / (p1 - p0)
-                val fCross = prev.frequencyHz + t * (curr.frequencyHz - prev.frequencyHz)
-                val rlDb = prev.returnLossDb + t * (curr.returnLossDb - prev.returnLossDb)
-                upCrossings.add(
-                    CableCrossing(
-                        frequencyHz = fCross,
-                        returnLossDb = rlDb,
-                        oneWayLossDb = max(0.0, -rlDb / 2.0),
-                    ),
+                downState = stateWaitNeg
+            }
+            when (downState) {
+                stateWaitNeg -> {
+                    if (p1 <= -hystDeg) {
+                        downState = stateWaitPos
+                    } else if (p0 < 0.0 && p1 > 90.0 && (p1 - p0) > 180.0) {
+                        downState = stateReady
+                    }
+                }
+                stateWaitPos -> {
+                    if (p1 >= hystDeg) {
+                        downState = stateReady
+                    }
+                }
+            }
+
+            if (wrapState == stateReady && p0 < -90.0 && p1 > 90.0) {
+                val step = (p1 - 360.0) - p0
+                val t = if (step < 0.0) ((-180.0 - p0) / step).coerceIn(0.0, 1.0) else 0.5
+                wrapCrossings.add(prev.frequencyHz + t * (curr.frequencyHz - prev.frequencyHz))
+                wrapState = stateWaitPos
+            }
+            when (wrapState) {
+                stateWaitPos -> {
+                    if (p1 in 0.0..(180.0 - hystDeg)) {
+                        wrapState = stateWaitNeg
+                    } else if (p0 > 0.0 && p1 <= -hystDeg && (p0 - p1) < 180.0) {
+                        wrapState = stateReady
+                    }
+                }
+                stateWaitNeg -> {
+                    if (p1 <= -hystDeg) {
+                        wrapState = stateReady
+                    }
+                }
+            }
+        }
+
+        if (smoothLoss && downCrossings.size > 4) {
+            val rawLosses = downCrossings.map { it.oneWayLossDb }
+            for (i in 3 until downCrossings.size) {
+                val smoothed = (rawLosses[i - 3] + rawLosses[i - 2] + rawLosses[i - 1] + rawLosses[i]) / 4.0
+                downCrossings[i] = downCrossings[i].copy(oneWayLossDb = smoothed)
+            }
+        }
+
+        fun medianSorted(values: List<Double>): Double {
+            val n = values.size
+            val mid = n / 2
+            return if (n % 2 == 1) values[mid] else (values[mid - 1] + values[mid]) / 2.0
+        }
+
+        val deltaFHz: Double?
+        val firstPairDeltaFHz: Double?
+        when {
+            downCrossings.size >= 2 -> {
+                val deltas = List(downCrossings.size - 1) { i ->
+                    downCrossings[i + 1].frequencyHz - downCrossings[i].frequencyHz
+                }.sorted()
+                deltaFHz = medianSorted(deltas)
+                firstPairDeltaFHz = downCrossings[1].frequencyHz - downCrossings[0].frequencyHz
+            }
+            wrapCrossings.size >= 2 -> {
+                val deltas = List(wrapCrossings.size - 1) { i ->
+                    wrapCrossings[i + 1] - wrapCrossings[i]
+                }.sorted()
+                deltaFHz = medianSorted(deltas)
+                firstPairDeltaFHz = wrapCrossings[1] - wrapCrossings[0]
+            }
+            downCrossings.size == 1 && wrapCrossings.size == 1 -> {
+                val halfPeriod = abs(downCrossings[0].frequencyHz - wrapCrossings[0])
+                deltaFHz = if (halfPeriod > 0.0) 2.0 * halfPeriod else null
+                firstPairDeltaFHz = deltaFHz
+            }
+            else -> {
+                return CableAnalysisResult(
+                    crossings = downCrossings,
+                    deltaFHz = null,
+                    firstPairDeltaFHz = null,
+                    lengthM = null,
+                    lengthFt = null,
+                    computedVf = null,
                 )
             }
         }
 
-        val chosen = (if (downCrossings.size >= 2) downCrossings else upCrossings).toMutableList()
-        if (chosen.size < 2) {
+        if (deltaFHz == null || !deltaFHz.isFinite() || deltaFHz <= 0.0) {
             return CableAnalysisResult(
-                crossings = chosen,
+                crossings = downCrossings,
                 deltaFHz = null,
-                firstPairDeltaFHz = null,
-                lengthM = null,
-                lengthFt = null,
-                computedVf = null,
-            )
-        }
-
-        if (smoothLoss && chosen.size > 4) {
-            val rawLosses = chosen.map { it.oneWayLossDb }
-            for (i in 3 until chosen.size) {
-                val smoothed = (rawLosses[i - 3] + rawLosses[i - 2] + rawLosses[i - 1] + rawLosses[i]) / 4.0
-                chosen[i] = chosen[i].copy(oneWayLossDb = smoothed)
-            }
-        }
-
-        val deltas = List(chosen.size - 1) { i -> chosen[i + 1].frequencyHz - chosen[i].frequencyHz }.sorted()
-        val deltaFHz = deltas[deltas.size / 2]
-        if (!deltaFHz.isFinite() || deltaFHz <= 0.0) {
-            return CableAnalysisResult(
-                crossings = chosen,
-                deltaFHz = null,
-                firstPairDeltaFHz = chosen[1].frequencyHz - chosen[0].frequencyHz,
+                firstPairDeltaFHz = firstPairDeltaFHz,
                 lengthM = null,
                 lengthFt = null,
                 computedVf = null,
@@ -1641,9 +1741,9 @@ object TinyDsp {
         }
 
         return CableAnalysisResult(
-            crossings = chosen,
+            crossings = downCrossings,
             deltaFHz = deltaFHz,
-            firstPairDeltaFHz = chosen[1].frequencyHz - chosen[0].frequencyHz,
+            firstPairDeltaFHz = firstPairDeltaFHz,
             lengthM = lengthM,
             lengthFt = lengthFt,
             computedVf = computedVf,
@@ -1681,13 +1781,13 @@ object TinyDsp {
         for (s in sweep.samples) {
             sb.append('\n')
             fmt.format(
-                "%d,%.4f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f",
+                "%d,%.4f,%.3f,%s,%s,%s,%.2f,%.2f",
                 s.frequencyHz,
                 s.transmissionLossDb,
                 s.phaseDeg,
-                s.r,
-                s.x,
-                s.zMag,
+                if (s.r.isFinite()) String.format(Locale.US, "%.3f", s.r) else "",
+                if (s.x.isFinite()) String.format(Locale.US, "%.3f", s.x) else "",
+                if (s.zMag.isFinite()) String.format(Locale.US, "%.3f", s.zMag) else "",
                 s.rawI,
                 s.rawQ,
             )

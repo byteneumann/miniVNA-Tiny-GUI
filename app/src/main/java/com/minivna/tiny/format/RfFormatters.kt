@@ -96,8 +96,19 @@ object RfFormatters {
         return raw.substring(0, end)
     }
 
+    fun formatOhmsCompact(value: Double, signed: Boolean = false): String {
+        if (!value.isFinite()) return "—"
+        val normalized = if (value == 0.0) 0.0 else value
+        val a = abs(normalized)
+        return when {
+            a >= 1e6 -> String.format(Locale.US, if (signed) "%+.2fMΩ" else "%.2fMΩ", normalized / 1e6)
+            a >= 1e3 -> String.format(Locale.US, if (signed) "%+.2fkΩ" else "%.2fkΩ", normalized / 1e3)
+            else -> String.format(Locale.US, if (signed) "%+.1fΩ" else "%.1fΩ", normalized)
+        }
+    }
+
     fun formatSigned(value: Double, decimals: Int = 1): String =
-        String.format(Locale.US, "%+.${decimals}f", value)
+        if (value.isFinite()) String.format(Locale.US, "%+.${decimals}f", value) else "—"
 
     fun formatFixed(value: Double, decimals: Int = 2): String =
         if (value.isFinite()) String.format(Locale.US, "%.${decimals}f", value) else "—"

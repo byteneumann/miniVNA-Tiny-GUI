@@ -45,11 +45,13 @@ import com.minivna.tiny.ui.charts.AxisSide
 import com.minivna.tiny.ui.charts.CartesianChart
 import com.minivna.tiny.ui.charts.CartesianChartData
 import com.minivna.tiny.ui.charts.ChartSeries
+import com.minivna.tiny.ui.components.BadgeTone
 import com.minivna.tiny.ui.components.CollapsibleExpertSection
 import com.minivna.tiny.ui.components.CompactCheckboxRow
 import com.minivna.tiny.ui.components.CompactIconActionButton
 import com.minivna.tiny.ui.components.CompactNumericField
 import com.minivna.tiny.ui.components.PresetDropdownButton
+import com.minivna.tiny.ui.components.StatusBadge
 import com.minivna.tiny.ui.components.VnaConfigDialog
 import com.minivna.tiny.ui.theme.VnaColorPalette
 import com.minivna.tiny.ui.theme.VnaTheme
@@ -77,7 +79,7 @@ internal val COAX_VF_PRESETS = listOf(
 )
 
 internal fun findMatchingCoaxVfPreset(vfText: String): CoaxVfPreset? {
-    val vf = vfText.trim().toDoubleOrNull() ?: return null
+    val vf = RfFormatters.parseDecimalOrNull(vfText) ?: return null
     return COAX_VF_PRESETS.firstOrNull { preset ->
         abs(vf - preset.vf.toDouble()) < 1e-4
     }
@@ -253,7 +255,7 @@ fun CableScreen(
             // 4-tile KPI strip
             val lenText = result?.lengthM?.let { "${RfFormatters.formatFixed(it, 2)} m" } ?: "—"
             val vfText = result?.computedVf?.let { "${RfFormatters.formatFixed(it, 3)} meas" }
-                ?: (state.cableVf.toDoubleOrNull()?.let { RfFormatters.formatFixed(it, 2) } ?: "—")
+                ?: (RfFormatters.parseDecimalOrNull(state.cableVf)?.let { RfFormatters.formatFixed(it, 2) } ?: "—")
             val dfText = RfFormatters.formatFreqShort(result?.deltaFHz)
             val crossText = (result?.crossings?.size ?: 0).toString()
 
@@ -332,6 +334,48 @@ fun CableScreen(
                     }
                 }
             }
+        }
+
+        HorizontalDivider(color = colors.surfaceBorder)
+        val cableCalWarn = sweep?.calibrated == true && state.thermalStatus.s11CalTempWarning
+        val cableHintText = when {
+            sweep == null -> "Leave far end OPEN or SHORTED · Calibrate S11 at cable port"
+            cableCalWarn -> "S11 cal temperature drift — re-calibrate for best accuracy"
+            sweep.calibrated -> "SOL calibrated · Far end must be OPEN or SHORTED"
+            else -> "Uncalibrated — internal VNA delay biases length upward"
+        }
+        val cableHintColor = when {
+            cableCalWarn -> colors.errorRed
+            sweep != null && !sweep.calibrated -> colors.badgeWarn.fg
+            else -> colors.textMuted
+        }
+        val cableBadgeText = when {
+            cableCalWarn -> "SOL ΔT!"
+            sweep?.calibrated == true -> "SOL"
+            else -> "Uncal"
+        }
+        val cableBadgeTone = when {
+            cableCalWarn -> BadgeTone.ERR
+            sweep?.calibrated == true -> BadgeTone.OK
+            else -> BadgeTone.WARN
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surface)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = cableHintText,
+                fontSize = 11.5.sp,
+                color = cableHintColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            StatusBadge(text = cableBadgeText, tone = cableBadgeTone)
         }
     }
 

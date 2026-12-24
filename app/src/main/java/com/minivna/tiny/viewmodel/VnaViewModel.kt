@@ -150,7 +150,7 @@ data class VnaUiState(
     val storageSettings: StorageSettings = StorageSettings(),
     val s11PortraitViewMode: PlotViewMode = PlotViewMode.SPLIT,
     val s11LandscapeViewMode: PlotViewMode = PlotViewMode.PLOT,
-    val rlcDisplayMode: RlcDisplayMode = RlcDisplayMode.SPLIT,
+    val rlcDisplayMode: RlcDisplayMode = RlcDisplayMode.INFO,
     val connectionKind: ConnectionKind = ConnectionKind.NONE,
     val connectionHint: String? = null,
     val attachedUsbDeviceCount: Int = 0,

@@ -56,6 +56,7 @@ data class ChartSeries(
     val fixedMin: Double? = null,
     val fixedMax: Double? = null,
     val softMax: Double? = null,
+    val softAbsMax: Double? = null,
     val includeZero: Boolean = false,
     val isReference: Boolean = false,
     val frequenciesHz: List<Long>? = null,
@@ -167,6 +168,7 @@ fun CartesianChart(
                 fixedMin = it.fixedMin,
                 fixedMax = it.fixedMax,
                 softMax = it.softMax,
+                softAbsMax = it.softAbsMax,
                 includeZero = it.includeZero,
             )
         }

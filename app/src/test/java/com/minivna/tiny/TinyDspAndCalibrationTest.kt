@@ -8,7 +8,10 @@ import com.minivna.tiny.dsp.FilterMode
 import com.minivna.tiny.dsp.S11BlockStandardInput
 import com.minivna.tiny.dsp.S11Calibration
 import com.minivna.tiny.dsp.S11ErrorTerms
+import com.minivna.tiny.dsp.S11Point
 import com.minivna.tiny.dsp.S21BlockStandardInput
+import com.minivna.tiny.dsp.S21Calibration
+import com.minivna.tiny.dsp.S21ErrorTerms
 import com.minivna.tiny.dsp.TinyDsp
 import com.minivna.tiny.dsp.TransmissionLineZizl
 import com.minivna.tiny.dsp.wrapPhase180
@@ -28,6 +31,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -742,5 +746,258 @@ class TinyDspAndCalibrationTest {
             threwInvalidZ0 = true
         }
         assertTrue("Expected z0Hf <= 0 rejection", threwInvalidZ0)
+    }
+
+    @Test
+    fun `calibrated S21 filter with deep stopband computes non-zero passband Rs Xs Z and NaN below -120 dB`() {
+        val cal = S21Calibration(
+            calTempC = 40.0,
+            startHz = 1_000_000L,
+            stopHz = 40_000_000L,
+            numSamples = 2,
+            points = listOf(
+                S21ErrorTerms(1_000_000L, Complex.ZERO, Complex.ONE),
+                S21ErrorTerms(40_000_000L, Complex.ZERO, Complex.ONE),
+            ),
+        )
+        // Sample 0: series 50 ohm resistor -> S21 = 100 / (100 + 50) = 2/3
+        // Sample 1: reactive passband point -> S21 = 0.5 - 0.3j
+        // Sample 2: deep stopband below 1e-6 -> Z must be NaN (never 0.0)
+        val samples = listOf(
+            RawSample(1_000_000L, 0.0, 0.0, 0.0, 0.0, 2.0 / 3.0, 0.0),
+            RawSample(20_000_000L, 0.0, 0.0, 0.0, 0.0, 0.5, -0.3),
+            RawSample(40_000_000L, 0.0, 0.0, 0.0, 0.0, 5e-7, 0.0),
+        )
+        val block = RawScanBlock(
+            mode = ScanMode.S21,
+            startHz = 1_000_000L,
+            stopHz = 40_000_000L,
+            numSamples = samples.size,
+            tempC = 40.0,
+            samples = samples,
+        )
+        val cfg = DspConfig(enableTempIqComp = false, peakSuppression = false)
+        val sw = TinyDsp.computeS21Sweep(block, cal, cfg)
+        assertTrue(sw.calibrated)
+
+        val p0 = sw.samples[0]
+        assertEquals(50.0, p0.r, 1e-6)
+        assertEquals(0.0, p0.x, 1e-6)
+        assertEquals(50.0, p0.zMag, 1e-6)
+
+        val s21Pt1 = Complex(0.5, -0.3)
+        val expectedZ1 = Complex(100.0, 0.0) * ((Complex.ONE - s21Pt1) / s21Pt1)
+        val p1 = sw.samples[1]
+        assertEquals(expectedZ1.re, p1.r, 1e-6)
+        assertEquals(expectedZ1.im, p1.x, 1e-6)
+        assertEquals(expectedZ1.abs(), p1.zMag, 1e-6)
+
+        val p2 = sw.samples[2]
+        assertTrue("Expected NaN Rs below 1e-6, got ${p2.r}", p2.r.isNaN())
+        assertTrue("Expected NaN Xs below 1e-6, got ${p2.x}", p2.x.isNaN())
+        assertTrue("Expected NaN |Z| below 1e-6, got ${p2.zMag}", p2.zMag.isNaN())
+    }
+
+    @Test
+    fun `uncalibrated S21 emits NaN impedance and exports blank CSV impedance cells`() {
+        val samples = listOf(
+            RawSample(10_000_000L, 0.0, 0.0, 0.0, 0.0, 1_500_000.0, -250_000.0),
+            RawSample(20_000_000L, 0.0, 0.0, 0.0, 0.0, 800_000.0, 100_000.0),
+        )
+        val block = RawScanBlock(
+            mode = ScanMode.S21,
+            startHz = 10_000_000L,
+            stopHz = 20_000_000L,
+            numSamples = samples.size,
+            tempC = 40.0,
+            samples = samples,
+        )
+        val sw = TinyDsp.computeS21Sweep(block, null, DspConfig())
+        assertFalse(sw.calibrated)
+        assertTrue(sw.samples.all { it.r.isNaN() && it.x.isNaN() && it.zMag.isNaN() })
+
+        val csv = TinyDsp.exportS21Csv(sw)
+        assertFalse("CSV must not contain literal NaN", csv.contains("NaN"))
+        val rows = csv.lineSequence().toList()
+        assertEquals(3, rows.size)
+        val cols = rows[1].split(',')
+        assertEquals("", cols[3])
+        assertEquals("", cols[4])
+        assertEquals("", cols[5])
+    }
+
+    @Test
+    fun `cable analysis rejects phase jitter near zero, avoids upward crossing fallback, and handles short 2_5m Hyperflex 5`() {
+        fun makeCoaxSamples(
+            lenM: Double,
+            vf: Double,
+            startHz: Long,
+            stopHz: Long,
+            n: Int,
+            jitterDeg: Double = 0.0,
+        ): List<S11Point> {
+            val tau = (2.0 * lenM) / (TinyDsp.SPEED_OF_LIGHT_MPS * vf)
+            return List(n) { idx ->
+                val f = startHz + ((stopHz - startHz) * idx.toDouble() / (n - 1)).toLong()
+                val truePhaseDeg = -360.0 * f.toDouble() * tau
+                val jitter = if (jitterDeg > 0.0) jitterDeg * sin(idx * 2.3) else 0.0
+                val phaseDeg = wrapPhase180(truePhaseDeg + jitter)
+                val gamma = Complex.fromPolar(0.92, phaseDeg * PI / 180.0)
+                S11Point(
+                    frequencyHz = f,
+                    rawI = gamma.re,
+                    rawQ = gamma.im,
+                    rawMag = gamma.abs(),
+                    rawPhaseDeg = phaseDeg,
+                    gamma = gamma,
+                    u = gamma.re,
+                    v = gamma.im,
+                    magRaw = gamma.abs(),
+                    mag = gamma.abs(),
+                    returnLossDb = 20.0 * log10(gamma.abs()),
+                    phaseDeg = phaseDeg,
+                    swr = (1.0 + gamma.abs()) / (1.0 - gamma.abs()),
+                    r = 50.0,
+                    x = 0.0,
+                    zMag = 50.0,
+                )
+            }
+        }
+
+        // 1. 2.5 m Hyperflex 5 (VF=0.87) over 1-120 MHz with +/-2 deg jitter around 0 deg
+        val jittered = makeCoaxSamples(2.5, 0.87, 1_000_000L, 120_000_000L, 600, jitterDeg = 2.0)
+        val jitterRes = TinyDsp.analyzeCable(jittered, velocityFactor = 0.87)
+        assertNotNull(jitterRes)
+        assertNotNull("Expected valid length with jitter", jitterRes!!.lengthM)
+        assertTrue("Expected ~2.50 m, got ${jitterRes.lengthM}", abs(jitterRes.lengthM!! - 2.5) < 0.08)
+
+        // 2. 2.5 m Hyperflex 5 (VF=0.87) over 1-100 MHz (only 1 downward 0 deg crossing at ~52.16 MHz, 2 wraps)
+        val shortSpan = makeCoaxSamples(2.5, 0.87, 1_000_000L, 100_000_000L, 500)
+        val shortRes = TinyDsp.analyzeCable(shortSpan, velocityFactor = 0.87)
+        assertNotNull(shortRes)
+        assertNotNull("Expected valid length via -180/+180 wrap fallback", shortRes!!.lengthM)
+        assertTrue("Expected ~2.50 m via wrap fallback, got ${shortRes.lengthM}", abs(shortRes.lengthM!! - 2.5) < 0.08)
+
+        // 3. Upward-only noise jitter across 0 deg must NOT return a bogus cable length
+        val upwardJitterOnly = List(100) { idx ->
+            val f = 1_000_000L + idx * 1_000_000L
+            // Repeatedly step -2 deg -> +2 deg (and drop back cleanly without crossing 0 downwards after arming)
+            val phaseDeg = if (idx % 2 == 0) -2.0 else 2.0
+            val gamma = Complex.fromPolar(0.9, phaseDeg * PI / 180.0)
+            S11Point(
+                frequencyHz = f,
+                rawI = gamma.re,
+                rawQ = gamma.im,
+                rawMag = gamma.abs(),
+                rawPhaseDeg = phaseDeg,
+                gamma = gamma,
+                u = gamma.re,
+                v = gamma.im,
+                magRaw = gamma.abs(),
+                mag = gamma.abs(),
+                returnLossDb = -0.9,
+                phaseDeg = phaseDeg,
+                swr = 19.0,
+                r = 50.0,
+                x = 0.0,
+                zMag = 50.0,
+            )
+        }
+        val upwardRes = TinyDsp.analyzeCable(upwardJitterOnly, velocityFactor = 0.66)
+        assertNotNull(upwardRes)
+        assertEquals(null, upwardRes!!.lengthM)
+    }
+
+    @Test
+    fun `RLC analysis classifies capacitor with low SRF correctly and solves ESL-compensated C`() {
+        fun makeZSamples(
+            startHz: Long,
+            stopHz: Long,
+            n: Int,
+            impedanceAt: (Double) -> Complex,
+        ): List<S11Point> {
+            val z0 = Complex(50.0, 0.0)
+            return List(n) { idx ->
+                val f = startHz + ((stopHz - startHz) * idx.toDouble() / (n - 1)).toLong()
+                val z = impedanceAt(f.toDouble())
+                val g = (z - z0) / (z + z0)
+                val mag = g.abs().coerceAtMost(0.9999)
+                val phaseDeg = wrapPhase180(g.argDeg())
+                S11Point(
+                    frequencyHz = f,
+                    rawI = g.re,
+                    rawQ = g.im,
+                    rawMag = mag,
+                    rawPhaseDeg = phaseDeg,
+                    gamma = g,
+                    u = g.re,
+                    v = g.im,
+                    magRaw = mag,
+                    mag = mag,
+                    returnLossDb = 20.0 * log10(mag.coerceAtLeast(1e-6)),
+                    phaseDeg = phaseDeg,
+                    swr = if (mag >= 0.998) 999.9 else (1.0 + mag) / (1.0 - mag),
+                    r = z.re.coerceAtLeast(0.0),
+                    x = z.im,
+                    zMag = hypot(z.re.coerceAtLeast(0.0), z.im),
+                )
+            }
+        }
+
+        // 1. 3.3 nF capacitor with 15 nH ESL (SRF ~22.63 MHz) swept 1-150 MHz
+        val cap3n3 = makeZSamples(1_000_000L, 150_000_000L, 500) { f ->
+            val w = 2.0 * PI * f
+            Complex(1.0, w * 15e-9 - 1.0 / (w * 3.3e-9))
+        }
+        val res3n3 = TinyDsp.analyzeComponentAndResonance(cap3n3)!!
+        assertEquals("Capacitor", res3n3.componentType)
+        assertTrue(
+            "Expected C within 5% of 3.3 nF, got ${res3n3.primaryValue.value}",
+            abs(res3n3.primaryValue.value - 3.3e-9) / 3.3e-9 < 0.05,
+        )
+        assertNotNull(res3n3.srfHz)
+        val expectedCapSrf = 1.0 / (2.0 * PI * kotlin.math.sqrt(15e-9 * 3.3e-9))
+        assertTrue("Expected SRF near $expectedCapSrf, got ${res3n3.srfHz}", abs(res3n3.srfHz!! - expectedCapSrf) / expectedCapSrf < 0.02)
+        assertNotNull(res3n3.parasiticEslH)
+        assertTrue(
+            "Expected ESL within 10% of 15 nH, got ${res3n3.parasiticEslH}",
+            abs(res3n3.parasiticEslH!! - 15e-9) / 15e-9 < 0.10,
+        )
+
+        // 2. 22 pF capacitor (ESR = 0.5 ohm) swept 1-150 MHz
+        val cap22p = makeZSamples(1_000_000L, 150_000_000L, 400) { f ->
+            val w = 2.0 * PI * f
+            Complex(0.5, -1.0 / (w * 22e-12))
+        }
+        val res22p = TinyDsp.analyzeComponentAndResonance(cap22p)!!
+        assertEquals("Capacitor", res22p.componentType)
+        assertTrue(
+            "Expected C within 3% of 22 pF, got ${res22p.primaryValue.value}",
+            abs(res22p.primaryValue.value - 22e-12) / 22e-12 < 0.03,
+        )
+
+        // 3. 100 nH inductor with 10 pF parallel Cp (SRF ~159.15 MHz) swept 1-200 MHz
+        val ind100n = makeZSamples(1_000_000L, 200_000_000L, 500) { f ->
+            val w = 2.0 * PI * f
+            val zl = Complex(1.5, w * 100e-9)
+            val zc = Complex(0.0, -1.0 / (w * 10e-12))
+            (zl * zc) / (zl + zc)
+        }
+        val res100n = TinyDsp.analyzeComponentAndResonance(ind100n)!!
+        assertEquals("Inductor", res100n.componentType)
+        assertTrue(
+            "Expected L within 5% of 100 nH, got ${res100n.primaryValue.value}",
+            abs(res100n.primaryValue.value - 100e-9) / 100e-9 < 0.05,
+        )
+        assertNotNull(res100n.parasiticCpF)
+        assertTrue(
+            "Expected Cp within 10% of 10 pF, got ${res100n.parasiticCpF}",
+            abs(res100n.parasiticCpF!! - 10e-12) / 10e-12 < 0.10,
+        )
+
+        // 4. Lossless analyzeRlcAtPoint returns finite Xp
+        val losslessPt = cap22p[50].copy(r = 0.0, x = -50.0, zMag = 50.0)
+        val rlcPt = TinyDsp.analyzeRlcAtPoint(losslessPt)
+        assertEquals(-50.0, rlcPt.xp!!, 1e-9)
     }
 }

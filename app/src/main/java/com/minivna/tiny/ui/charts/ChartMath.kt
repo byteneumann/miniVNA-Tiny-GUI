@@ -28,6 +28,7 @@ data class AxisSeriesInput(
     val fixedMin: Double? = null,
     val fixedMax: Double? = null,
     val softMax: Double? = null,
+    val softAbsMax: Double? = null,
     val includeZero: Boolean = false,
 )
 
@@ -265,6 +266,15 @@ object ChartMath {
 
     fun formatAxisTick(value: Double, span: Double): String {
         if (!value.isFinite()) return "0"
+        val a = abs(value)
+        if (a >= 1e6) {
+            val raw = String.format(Locale.US, "%.1f", value / 1e6).trimEnd('0').trimEnd('.')
+            return if (raw == "-0") "0" else "${raw}M"
+        }
+        if (a >= 1e4) {
+            val raw = String.format(Locale.US, "%.1f", value / 1e3).trimEnd('0').trimEnd('.')
+            return if (raw == "-0") "0" else "${raw}k"
+        }
         val dec = when {
             span < 0.2 -> 3
             span < 5.0 -> 2
@@ -292,6 +302,7 @@ object ChartMath {
         var fixedMin: Double? = null
         var fixedMax: Double? = null
         var softMax: Double? = null
+        var softAbsMax: Double? = null
         var finiteCount = 0
 
         for (t in active) {
@@ -299,6 +310,9 @@ object ChartMath {
             if (t.fixedMax != null) fixedMax = t.fixedMax
             if (t.softMax != null) {
                 softMax = if (softMax == null) t.softMax else max(softMax, t.softMax)
+            }
+            if (t.softAbsMax != null) {
+                softAbsMax = if (softAbsMax == null) t.softAbsMax else max(softAbsMax, t.softAbsMax)
             }
             for (v in t.values) {
                 if (v.isFinite()) {
@@ -329,6 +343,24 @@ object ChartMath {
             } else {
                 min(maxVal, max(max(p95 * 1.15, p10 * 1.2), minVal + 1.0))
             }
+        }
+
+        if (softAbsMax != null && fixedMin == null && fixedMax == null) {
+            val absVals = DoubleArray(finiteCount)
+            var idx = 0
+            for (t in active) {
+                for (v in t.values) {
+                    if (v.isFinite()) {
+                        absVals[idx++] = abs(v)
+                    }
+                }
+            }
+            absVals.sort()
+            val p10 = absVals[floor(0.10 * (absVals.size - 1)).toInt()]
+            val p90 = absVals[floor(0.90 * (absVals.size - 1)).toInt()]
+            val cap = if (p10 < softAbsMax) softAbsMax else max(max(p90 * 1.15, p10 * 1.2), 1.0)
+            minVal = max(minVal, -cap)
+            maxVal = min(maxVal, cap)
         }
 
         if (includeZero) {

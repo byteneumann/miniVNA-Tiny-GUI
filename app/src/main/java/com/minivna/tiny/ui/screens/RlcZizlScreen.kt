@@ -430,13 +430,20 @@ private fun RlcInfoPanel(
                     InfoKeyValueRow(
                         label = "Self-Resonance (SRF)",
                         value = RfFormatters.formatFreq(srf),
-                        showDivider = res.parasiticCpF != null,
+                        showDivider = res.parasiticCpF != null || res.parasiticEslH != null,
                     )
                 }
                 res.parasiticCpF?.let { cp ->
                     InfoKeyValueRow(
                         label = "Parasitic Cp",
                         value = RfFormatters.formatEng(cp, "F"),
+                        showDivider = res.parasiticEslH != null,
+                    )
+                }
+                res.parasiticEslH?.let { esl ->
+                    InfoKeyValueRow(
+                        label = "Series ESL",
+                        value = RfFormatters.formatEng(esl, "H"),
                         showDivider = false,
                     )
                 }
@@ -539,6 +546,22 @@ private fun RlcInfoPanel(
         modifier = modifier.padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (state.rlcSweep != null && !state.rlcSweep.calibrated) {
+            Surface(
+                color = colors.badgeWarn.bg,
+                shape = VnaBadgeShape,
+                border = BorderStroke(1.dp, colors.badgeWarn.border.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Uncalibrated sweep — run S11 SOL at the test fixture plane for accurate L/C/R values.",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.badgeWarn.fg,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
         if (state.isZizlActive) {
             Surface(
                 color = colors.badgeOk.bg,
@@ -684,6 +707,7 @@ private fun buildRlcChartData(
                 sweep.samples.map { it.r },
                 fixedMin = ohmScaleMode.minOhm,
                 fixedMax = ohmScaleMode.maxOhm,
+                softAbsMax = if (ohmScaleMode == ImpedanceScaleMode.AUTO) 2000.0 else null,
                 includeZero = includeOhmZero,
             ),
             ChartSeries(
@@ -693,6 +717,7 @@ private fun buildRlcChartData(
                 sweep.samples.map { it.x },
                 fixedMin = ohmScaleMode.minOhm,
                 fixedMax = ohmScaleMode.maxOhm,
+                softAbsMax = if (ohmScaleMode == ImpedanceScaleMode.AUTO) 2000.0 else null,
                 includeZero = true,
             ),
             ChartSeries(
@@ -702,6 +727,7 @@ private fun buildRlcChartData(
                 sweep.samples.map { it.zMag },
                 fixedMin = ohmScaleMode.minOhm,
                 fixedMax = ohmScaleMode.maxOhm,
+                softAbsMax = if (ohmScaleMode == ImpedanceScaleMode.AUTO) 2000.0 else null,
                 includeZero = includeOhmZero,
             ),
         ),
