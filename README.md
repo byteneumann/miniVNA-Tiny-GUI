@@ -14,6 +14,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/byteneumann/miniVNA-Tiny-GUI)](https://github.com/byteneumann/miniVNA-Tiny-GUI/releases/latest)
 [![Proudly Vibe Coded - Neon Flame](https://vibecoded.fyi/badges/flat/main/proudly-vibe-coded-neon-flame.svg)](https://vibecoded.fyi/)
 [![Built with Gemini](https://vibecoded.fyi/badges/flat/llms/gemini.svg)](https://vibecoded.fyi/)
+[![Coded with Antigravity](https://vibecoded.fyi/badges/flat/agents/antigravity.svg)](https://vibecoded.fyi/)
 [![GitHub License](https://img.shields.io/github/license/byteneumann/miniVNA-Tiny-GUI)](LICENSE)
 
 </div>
